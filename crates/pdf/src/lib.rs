@@ -20,11 +20,16 @@
 //!   and this is in the list, it is not an empty page.
 //! - [`NotShown::Characters`]: characters of a font that is not in the file, see [Fonts](#fonts).
 //! - [`NotShown::Fonts`]: fonts in the file that could not be read.
-//! - [`NotShown::Annotations`]: notes, stamps and form fields.
+//! - [`NotShown::Annotations`]: notes, highlights, stamps, form fields with a value, and all others
+//!   that a person would see in another program.
 //!
-//! [`PdfFile::pages_gap`] says if the file is cut or damaged, so that whole pages can be missing.
+//! A page that cannot be read keeps its number. [`PdfFile::page_size`] and [`PdfFile::draw`] give an
+//! error for it, and the other pages can be drawn. [`PdfFile::pages_gap`] speaks if the number of the
+//! pages itself is not sure.
+//!
 //! Other damage can stay hidden: the renderer goes on after an operator that it does not
-//! understand, and a decoder can give a part of a picture without an error.
+//! understand, a decoder can give a part of a picture without an error, and a page whose contents
+//! are in several streams is drawn with those that can be read.
 //!
 //! # Limits
 //!
@@ -52,7 +57,8 @@
 //!
 //! The estimates are made before a page is drawn: the crate goes through its contents once and draws
 //! nothing. A larger result needs more, so a page can be over a limit in one size and not in a
-//! smaller one.
+//! smaller one. For some color gradients, the crate draws a small part first and measures the time. So a
+//! slow computer can refuse a page that a fast one draws.
 //!
 //! A picture inside of a page can have 2²⁴ pixels. A scan with one bit for each pixel can have 2²⁷,
 //! and some JPEG files 2²⁶. They become smaller while they are decoded. A picture that is over these

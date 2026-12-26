@@ -17,7 +17,7 @@ use hayro::{RenderCache, RenderSettings};
 use uturis_base::{Error, LimitKind, Limits, NotShown, Picture, Pixels, Result};
 
 use crate::meter::measure;
-use crate::{PageSize, Request, annotations};
+use crate::{PageSize, Request};
 
 const MAX_USER_UNIT: f32 = 75_000.0;
 /// The renderer counts the pixels of a side with 16 bits.
@@ -153,9 +153,6 @@ pub(crate) fn draw(page: &Page<'_>, plan: &Plan, fonts: &FontResolverFn) -> Pict
     note(characters, |count| NotShown::Characters { count });
     note(failed.fonts.load(Ordering::Relaxed), |count| {
         NotShown::Fonts { count }
-    });
-    note(annotations::missing(page), |count| NotShown::Annotations {
-        count,
     });
 
     let pixels = Pixels::Rgb(opaque(pixmap.data_as_u8_slice()));

@@ -6,9 +6,9 @@ use hayro::hayro_syntax::limits::{MAX_PAGES, MAX_STREAM};
 use hayro::hayro_syntax::page::Page;
 use hayro::hayro_syntax::{DecryptionError, LoadPdfError, Pdf, PdfData};
 use hayro_font::FontResolverFn;
-use uturis_base::{Error, Gap, LimitKind, Limits, Picture, Result, Source, Stop};
+use uturis_base::{Error, Gap, LimitKind, Limits, NotShown, Picture, Result, Source, Stop};
 
-use crate::{Fonts, Request, draw, fonts, work};
+use crate::{Fonts, Request, annotations, draw, fonts, work};
 
 /// A PDF file that is open.
 ///
@@ -170,7 +170,7 @@ impl PdfFile {
 
     /// Why something in the file is not there.
     fn lost(&self, what: &'static str) -> Error {
-        unreadable(self.pdf.data(), what)
+        cut_or_damaged(self.pdf.data(), what)
     }
 
     /// Draws the contents of a page on white. The result has the colors sRGB, as [`Pixels::Rgb`].
@@ -188,7 +188,7 @@ impl PdfFile {
     pub fn draw(&mut self, request: &Request, stop: &Stop) -> Result<Picture> {
         let page = self.page(request.page)?;
         let plan = draw::Plan::new(page, request, &self.limits)?;
-        let (picture, contents) = work::run(stop, || {
+        let (mut picture, contents) = work::run(stop, || {
             if draw::has_lost_contents(page) {
                 return None;
             }
@@ -196,6 +196,18 @@ impl PdfFile {
             Some((picture, page.page_stream().map_or(0, <[u8]>::len)))
         })?
         .ok_or_else(|| self.lost("the contents of the page cannot be read"))?;
+
+        // This has limits of its own, because what is not drawn anyway must not cost the page.
+        let annotations = match work::run(stop, || annotations::missing(page, true)) {
+            Err(Error::Limit { .. } | Error::Damaged { .. }) => {
+                work::run(stop, || annotations::missing(page, false))?
+            }
+            result => result?,
+        };
+        if annotations > 0 {
+            let count = annotations;
+            picture.not_shown.push(NotShown::Annotations { count });
+        }
 
         // A page keeps its contents as long as the document is open.
         self.contents = self.contents.saturating_add(contents);
@@ -234,12 +246,19 @@ fn load(data: PdfData, stop: &Stop) -> Result<Pdf> {
     })
 }
 
-/// Why a file has no pages. One that is cut has no mark at its end. One wrong byte in a mark does no
-/// harm to a good file, so it is never the reason for this error.
+/// Why a file has no pages.
 fn unreadable(data: &PdfData, what: &'static str) -> Error {
-    if !is_pdf(data.as_ref()) {
+    if is_pdf(data.as_ref()) {
+        cut_or_damaged(data, what)
+    } else {
         Error::UnknownFormat
-    } else if has_end(data.as_ref()) {
+    }
+}
+
+/// A file that is cut has no mark at its end. One wrong byte in the mark does no harm to a good file,
+/// so it is never the reason for this error.
+fn cut_or_damaged(data: &PdfData, what: &'static str) -> Error {
+    if has_end(data.as_ref()) {
         Error::damaged(what)
     } else {
         Error::EndMissing

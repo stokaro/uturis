@@ -1,7 +1,7 @@
 //! Counts what lies on a page and is not a part of its contents. The crate draws none of it, and says
 //! so if a person would see it in another program.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 use hayro::hayro_syntax::content::UntypedIter;
 use hayro::hayro_syntax::object::dict::keys::{
@@ -37,29 +37,59 @@ const DRAWN: [&[u8]; 18] = [
     b"Underline",
 ];
 
-/// How many annotations of the page would be seen in another program.
-pub(crate) fn missing(page: &Page<'_>) -> u32 {
+/// Those of them that are an icon with a size of its own, or have the places of their points. They are
+/// seen also if their place in the file has no size.
+const WITH_OWN_SIZE: [&[u8]; 11] = [
+    b"FileAttachment",
+    b"Highlight",
+    b"Ink",
+    b"Line",
+    b"PolyLine",
+    b"Polygon",
+    b"Sound",
+    b"Squiggly",
+    b"StrikeOut",
+    b"Text",
+    b"Underline",
+];
+
+/// How many forms can be inside of each other. The renderer has the same number.
+const MOST_LEVELS: usize = 50;
+
+/// How many annotations of the page would be seen in another program. With `looks_inside`, those
+/// with an empty picture do not count.
+pub(crate) fn missing(page: &Page<'_>, looks_inside: bool) -> u32 {
     let Some(annotations) = page.raw().get::<Array<'_>>(ANNOTS) else {
         return 0;
     };
-    let seen = annotations.filter_iter::<Dict<'_>>().filter(is_seen);
+    let mut forms = Forms::default();
+    let annotations = annotations.filter_iter::<Dict<'_>>();
+    let seen = annotations
+        .filter(|annotation| is_seen(annotation, |form| !looks_inside || forms.has_marks(form, 0)));
     seen.count() as u32
 }
 
-fn is_seen(annotation: &Dict<'_>) -> bool {
+fn is_seen(annotation: &Dict<'_>, has_marks: impl FnOnce(&Stream<'_>) -> bool) -> bool {
     let kind = annotation.get::<Name<'_>>(SUBTYPE);
     let kind = kind.as_deref().unwrap_or_default();
-    // The window of a note is closed until somebody opens it. A signature that is not to be seen has a
-    // place without a size.
+    let flags = annotation.get::<u32>(F).unwrap_or(0);
+    // The window of a note is closed until somebody opens it.
+    if flags & (HIDDEN | NO_VIEW) != 0 || kind == b"Popup" {
+        return false;
+    }
+    let appearance = appearance(annotation);
+    if appearance.is_none() && WITH_OWN_SIZE.contains(&kind) {
+        return true;
+    }
+    // A signature that is not to be seen has a place without a size.
     let has_size = annotation
         .get::<Rect>(RECT)
         .is_some_and(|rect| rect.x0 != rect.x1 && rect.y0 != rect.y1);
-    let flags = annotation.get::<u32>(F).unwrap_or(0);
-    if flags & (HIDDEN | NO_VIEW) != 0 || kind == b"Popup" || !has_size {
+    if !has_size {
         return false;
     }
-    if let Some(appearance) = appearance(annotation) {
-        return has_marks(&appearance, &mut HashSet::new());
+    if let Some(appearance) = appearance {
+        return has_marks(&appearance);
     }
     match kind {
         b"Link" => has_border(annotation),
@@ -77,40 +107,62 @@ fn appearance<'a>(annotation: &Dict<'a>) -> Option<Stream<'a>> {
     }
 }
 
-/// Whether a form draws anything. That of an empty field mostly has operators, and draws nothing.
-fn has_marks(form: &Stream<'_>, seen: &mut HashSet<ObjectIdentifier>) -> bool {
-    if form.dict().obj_id().is_some_and(|id| !seen.insert(id)) {
-        return false;
-    }
-    let Ok(contents) = form.decoded() else {
-        // Something is there, and nobody knows what.
-        return true;
-    };
-    let mut operators = UntypedIter::new(&contents);
-    while let Some(instruction) = operators.next() {
-        let mut operands = instruction.operands();
-        let is_mark = match instruction.operator.as_ref() {
-            b"S" | b"s" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" | b"sh" | b"BI" => true,
-            b"Tj" | b"TJ" | b"'" | b"\"" => operands.any(|operand| has_text(&operand)),
-            b"Do" => match operands.next() {
-                Some(Object::Name(name)) => {
-                    let forms = form.dict().get::<Dict<'_>>(RESOURCES);
-                    let forms = forms.and_then(|resources| resources.get::<Dict<'_>>(XOBJECT));
-                    let inner = forms.and_then(|forms| forms.get::<Stream<'_>>(name));
-                    inner.is_some_and(|inner| {
-                        let kind = inner.dict().get::<Name<'_>>(SUBTYPE);
-                        kind.as_deref() != Some(b"Form") || has_marks(&inner, seen)
-                    })
-                }
-                _ => false,
-            },
-            _ => false,
-        };
-        if is_mark {
-            return true;
+/// The forms that are read already. Hundreds of fields can have the same one.
+#[derive(Default)]
+struct Forms(HashMap<ObjectIdentifier, bool>);
+
+impl Forms {
+    /// Whether a form draws anything. That of an empty field mostly has operators, and draws nothing.
+    fn has_marks(&mut self, form: &Stream<'_>, level: usize) -> bool {
+        if level == MOST_LEVELS {
+            return false;
         }
+        let Some(id) = form.dict().obj_id() else {
+            return self.read(form, level);
+        };
+        if let Some(known) = self.0.get(&id) {
+            return *known;
+        }
+        // One that contains itself draws nothing there.
+        self.0.insert(id, false);
+        let has_marks = self.read(form, level);
+        self.0.insert(id, has_marks);
+        has_marks
     }
-    false
+
+    fn read(&mut self, form: &Stream<'_>, level: usize) -> bool {
+        let Ok(contents) = form.decoded() else {
+            // Something is there, and nobody knows what.
+            return true;
+        };
+        let mut operators = UntypedIter::new(&contents);
+        while let Some(instruction) = operators.next() {
+            let mut operands = instruction.operands();
+            let is_mark = match instruction.operator.as_ref() {
+                b"S" | b"s" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" | b"sh" | b"BI" => {
+                    true
+                }
+                b"Tj" | b"TJ" | b"'" | b"\"" => operands.any(has_text),
+                b"Do" => match operands.next() {
+                    Some(Object::Name(name)) => {
+                        let forms = form.dict().get::<Dict<'_>>(RESOURCES);
+                        let forms = forms.and_then(|resources| resources.get::<Dict<'_>>(XOBJECT));
+                        let inner = forms.and_then(|forms| forms.get::<Stream<'_>>(name));
+                        inner.is_some_and(|inner| {
+                            let kind = inner.dict().get::<Name<'_>>(SUBTYPE);
+                            kind.as_deref() != Some(b"Form") || self.has_marks(&inner, level + 1)
+                        })
+                    }
+                    _ => false,
+                },
+                _ => false,
+            };
+            if is_mark {
+                return true;
+            }
+        }
+        false
+    }
 }
 
 fn has_text(operand: &Object<'_>) -> bool {

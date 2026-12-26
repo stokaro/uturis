@@ -36,7 +36,13 @@ hayro has no limits for a whole document, and no way to stop. Streams are unpack
 - `src/sync.rs`: a lock can still be used after `watch` has ended work that held it.
 - `src/crypto/mod.rs`: a file that encrypts only its attachments opens without the password. Its attachments cannot be read then.
 - `src/crypto/absent.rs` is new. Without the feature `encryption`, it takes the place of `src/crypto/mod.rs`. It has the same types and no ciphers, and refuses every encrypted file. In ArcForge this was a `cfg` of the compiler.
-- `src/pdf.rs` and `src/page.rs`: `Pdf::is_repaired` says whether the list of objects or that of the pages could not be read. This is new here, and not in ArcForge.
+
+These changes are new here, and not in ArcForge:
+
+- `src/page.rs`: a page that cannot be read keeps its place, as `Page::is_broken` says. Before, it disappeared, and the pages behind it got its number. Each node of the page tree says how many pages it has. If fewer are found and one kid of the node cannot be read, the missing ones are there. `Pages::is_count_known` is false if the numbers do not fit or there is no list of pages. A page that is in the list twice is there twice.
+- `src/page.rs`: a box without an area does not count. Nothing of such a page was seen. The media box takes the place of a crop box, and A4 that of a media box.
+- `src/object/array.rs`: `ArrayIter::is_cut` says whether an array has more items than could be read.
+- `src/pdf.rs`: `Pdf::is_repaired` says whether the list of objects or that of the pages could not be read.
 
 ## Changes in hayro-font
 
@@ -117,5 +123,6 @@ ArcForge has tested this rule with versions of 50 font families, with [`glyph_nu
 
 ## Differences to other programs
 
-- Annotations and form fields are not drawn.
+- Annotations and form fields are not drawn. The result counts those that a person would see in another program: all that have a picture with something in it, the kinds that other programs draw by themselves (such as highlights, free texts and notes), fields with a value or a frame, and links with a frame. The window of a note, hidden ones and those for paper only do not count.
+- An inline picture whose end is followed by a comment can be lost without a note. hayro has repaired this [after 0.10.0](https://github.com/LaurenzV/hayro/pull/1979).
 - Knockout groups are drawn as ordinary groups, as macOS does.

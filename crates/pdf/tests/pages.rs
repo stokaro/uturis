@@ -98,13 +98,19 @@ fn a_page_has_a_size_in_points() {
         ("/MediaBox [0 0 40 60] /Rotate 90", 60.0, 40.0),
         ("/MediaBox [0 0 40 60] /UserUnit 5", 200.0, 300.0),
         ("/MediaBox [0 0 90 90] /CropBox [10 10 50 70]", 40.0, 60.0),
+        // A box in which nothing can be seen does not count.
+        ("/MediaBox [0 0 40 60] /CropBox [0 0 0 0]", 40.0, 60.0),
+        ("/MediaBox [0 0 40 60] /CropBox [40 60 90 90]", 40.0, 60.0),
+        ("/MediaBox [5 5 5 5]", 595.275_6, 841.889_8),
     ] {
-        let pdf = open(&page_of(entries), &Fonts::none()).unwrap();
+        let mut pdf = open(&page_of(entries), &Fonts::none()).unwrap();
         assert_eq!(
             pdf.page_size(0).unwrap(),
             PageSize { width, height },
             "{entries}"
         );
+        let picture = pdf.draw(&request(0), &Stop::new()).unwrap();
+        assert!(!is_blank(&picture), "{entries}");
     }
 }
 
@@ -309,6 +315,13 @@ fn a_page_that_cannot_be_read_keeps_its_place() {
     assert_eq!((pdf.pages(), pdf.pages_gap()), (3, None));
     assert_lost(&mut pdf, 1, false, "no object");
     assert_color(&mut pdf, 2, BLUE, "no object");
+
+    // A file that has also lost the mark at its start is still a PDF.
+    let mut unmarked = document(list, None).to_vec();
+    unmarked[1] = b'?';
+    let mut pdf = open(&Arc::new(unmarked), &Fonts::none()).unwrap();
+    assert_eq!((pdf.pages(), pdf.pages_gap()), (3, None));
+    assert_lost(&mut pdf, 1, false, "no mark");
 
     // The only page of a file is there too.
     let list = "<< /Type /Pages /Count 1 /Kids [5 0 R] >>";
@@ -708,9 +721,13 @@ fn annotations_are_not_drawn_and_are_named() {
 #[test]
 fn annotations_without_a_picture_count_if_a_person_would_see_them() {
     let missing = |entries: &str| {
+        let place = match entries.contains("/Rect") {
+            true => "",
+            false => "/Rect [0 0 40 60]",
+        };
         let page = format!(
             "<< /Type /Page /MediaBox [0 0 40 60] \
-             /Annots [<< /Type /Annot /Rect [0 0 40 60] {entries} >>] >>"
+             /Annots [<< /Type /Annot {place} {entries} >>] >>"
         );
         let field = "<< /FT /Tx /V (value) /Kids [] >>";
         let form = |contents: &str| {
@@ -743,6 +760,9 @@ fn annotations_without_a_picture_count_if_a_person_would_see_them() {
         "/Subtype /FreeText /Contents (text) /DA (/F 9 Tf)",
         "/Subtype /Line /L [0 0 9 9]",
         "/Subtype /Text /Contents (a note)",
+        // The icon of a note has a size of its own.
+        "/Rect [9 9 9 9] /Subtype /Text",
+        "/Rect [9 9 9 9] /Subtype /Line /L [0 0 9 9]",
         "/Subtype /Link",
         "/Subtype /Link /Border [0 0 1] /C [1 0 0]",
         "/Subtype /Link /BS << /W 2 >> /Border [0 0 0]",
@@ -761,6 +781,7 @@ fn annotations_without_a_picture_count_if_a_person_would_see_them() {
     }
     for entries in [
         "/Subtype /Highlight /F 2",
+        "/Rect [9 9 9 9] /Subtype /Widget /FT /Tx /V (value)",
         "/Subtype /Popup /Open false",
         "/Subtype /Link /Border [0 0 0]",
         "/Subtype /Link /BS << /W 0 >>",
@@ -780,6 +801,53 @@ fn annotations_without_a_picture_count_if_a_person_would_see_them() {
     ] {
         assert!(!missing(entries), "{entries}");
     }
+}
+
+/// A page with one annotation, whose picture is the object 4. `others` start at number 5.
+fn page_with_picture(picture: Vec<u8>, others: &[Vec<u8>], count: usize) -> Arc<Vec<u8>> {
+    let field = "<< /Type /Annot /Subtype /Widget /Rect [0 0 40 60] /AP << /N 4 0 R >> >>";
+    let page = format!(
+        "<< /Type /Page /MediaBox [0 0 40 60] /Annots [{}] >>",
+        field.repeat(count)
+    );
+    let mut objects = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>".to_vec(),
+        page.into_bytes(),
+        picture,
+    ];
+    objects.extend_from_slice(others);
+    pdf_with_objects(&objects)
+}
+
+/// The picture of an annotation is not drawn, so a hostile one must not cost the page.
+#[test]
+fn a_page_is_drawn_whatever_its_annotations_have() {
+    const FORM: &str = "/Type /XObject /Subtype /Form /BBox [0 0 9 9]";
+    let started = Instant::now();
+    // Over the limit of a stream. Nobody knows what is in it.
+    let entries = format!("{FORM} /Filter /FlateDecode");
+    let bomb = stream(&entries, &deflated(&vec![b' '; (64 << 20) + 1]));
+    let picture = draw(&page_with_picture(bomb, &[], 2)).unwrap();
+    assert_eq!(picture.not_shown, [NotShown::Annotations { count: 2 }]);
+
+    // Many annotations with one large picture, which is empty.
+    let large = stream(&entries, &deflated(&b"q Q ".repeat(4 << 20)));
+    let picture = draw(&page_with_picture(large, &[], 5000)).unwrap();
+    assert_eq!(picture.not_shown, []);
+
+    // A long chain of forms, and one that has itself inside.
+    let inner = |next: usize| {
+        let resources = format!("{FORM} /Resources << /XObject << /X {next} 0 R >> >>");
+        stream(&resources, b"/X Do")
+    };
+    let chain: Vec<_> = (6..100_000).map(inner).collect();
+    for others in [&chain[..], &[]] {
+        let first = inner(if others.is_empty() { 4 } else { 5 });
+        let picture = draw(&page_with_picture(first, others, 1)).unwrap();
+        assert_eq!(picture.not_shown, []);
+    }
+    assert!(started.elapsed() < Duration::from_secs(30));
 }
 
 #[test]

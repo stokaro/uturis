@@ -158,9 +158,11 @@ impl<'a> PageTreeFrame<'a> {
             return true;
         }
         if count + self.broken.len() == found {
-            for place in self.broken.iter().rev() {
-                entries.remove(*place);
-            }
+            let mut place = 0;
+            entries.retain(|_| {
+                place += 1;
+                self.broken.binary_search(&(place - 1)).is_err()
+            });
             return true;
         }
         if count < found {
@@ -285,6 +287,11 @@ pub enum Rotation {
     FlippedHorizontal,
 }
 
+fn has_area(rect: &Rect) -> bool {
+    let is_side = |length: f64| length > 0.0 && !(length as f32).is_nearly_zero();
+    is_side(rect.width()) && is_side(rect.height())
+}
+
 /// A PDF page.
 pub struct Page<'a> {
     inner: Dict<'a>,
@@ -331,11 +338,17 @@ impl<'a> Page<'a> {
             return None;
         }
 
-        let media_box = dict.get::<Rect>(MEDIA_BOX).or(ctx.media_box).unwrap_or(A4);
+        // Uturis: nothing of a page is seen in a box without an area. So such a box does not count.
+        let media_box = dict
+            .get::<Rect>(MEDIA_BOX)
+            .or(ctx.media_box)
+            .filter(has_area)
+            .unwrap_or(A4);
 
         let crop_box = dict
             .get::<Rect>(CROP_BOX)
             .or(ctx.crop_box)
+            .filter(|crop_box| has_area(&crop_box.intersect(media_box)))
             .unwrap_or(media_box);
 
         let rotation = match dict
