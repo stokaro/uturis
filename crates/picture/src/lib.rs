@@ -3,9 +3,9 @@
 //! [`PictureFile`] opens a file, [`PictureFile::info`] reads the head of a frame, and
 //! [`PictureFile::decode`] gives its pixels: upright, with 8 bits for each channel, in full size or
 //! within a longest side. They are gray, RGB or RGBA, as in the file, and [`Pixels::into_rgba`]
-//! makes one form out of the three. The input is a slice, or anything that can be read at any place. The content
-//! decides the format, and never the name. The crate changes no file, uses no network and starts no
-//! program.
+//! makes one form out of the three. The input is a slice, or anything that can be read at any
+//! place. The content decides the format, and never the name. The crate changes no file, uses no
+//! network and starts no program.
 //!
 //! # Formats
 //!
@@ -22,11 +22,11 @@
 //! A frame of an animation is the whole picture at that moment. To show one, the crate decodes all
 //! frames before it. The first frame of a PNG is the picture that programs without animations show.
 //!
-//! JPEG with 12 bits, arithmetic coding or several sizes is not supported. The same is true for TIFF
-//! with palettes, Lab, 2 or 4 bits, fax group 3, JBIG, the first pixel in the lowest bit, or LZW in
-//! the form from before TIFF 6.0. HEIC and AVIF are known formats, and not read. More kinds of TIFF
-//! and HEIC are planned. SVG is planned as a function of its own, because an SVG has no size in
-//! pixels and needs fonts.
+//! JPEG with 12 bits, arithmetic coding or several sizes is not supported. The same is true for
+//! TIFF with palettes, Lab, 2 or 4 bits, fax group 3, JBIG, the first pixel in the lowest bit, or
+//! LZW in the form from before TIFF 6.0. HEIC and AVIF are known formats, and not read. More kinds
+//! of TIFF and HEIC are planned. SVG is planned as a function of its own, because an SVG has no
+//! size in pixels and needs fonts.
 //!
 //! # Cut and damaged files
 //!
@@ -66,9 +66,10 @@
 //! | JPEG, PNG and TIFF with 25 megapixels in RGB | full size | 73 MiB |
 //! | JPEG and PNG with 100 megapixels in gray | full size | 96 MiB |
 //! | TIFF with 139 megapixels in black and white | full size | 134 MiB |
+//! | the other formats, with up to 96 MiB of pixels | both | 55 to 192 MiB |
 //!
-//! The first two rows are with the usual limits. A picture that has to be turned is there twice for
-//! a moment, and colors with more than 8 bits need more than the result.
+//! All rows except those of the scans are with the usual limits. A picture that has to be turned is
+//! there twice for a moment, and colors with more than 8 bits need more than the result.
 //!
 //! A JPEG that is progressive needs more, and it is refused or decoded in a smaller size if its
 //! work needs more than twice [`Limits::decoder_bytes`]. A later frame of an animation needs three
@@ -85,10 +86,11 @@
 //! # Colors
 //!
 //! The crate converts no colors. The result has the values of the file, and [`Info::profile`] says
-//! what they mean. If the crate makes sRGB out of them one day, this will be a choice of the caller.
+//! what they mean. Whether a caller can ask for sRGB later is open, see
+//! [issue 3](https://github.com/stokaro/uturis/issues/3).
 //!
-//! The profile fits the pixels of [`Picture`], also those of a gray file. It does not fit the result
-//! of [`Pixels::into_rgba`] for a gray file, and never the one of a CMYK file.
+//! The profile fits the pixels of [`Picture`], also those of a gray file. It does not fit the
+//! result of [`Pixels::into_rgba`] for a gray file, and never the one of a CMYK file.
 //!
 //! Three things happen to the values on the way:
 //!

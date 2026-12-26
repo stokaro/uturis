@@ -42,8 +42,6 @@ The four large ones are enough for a viewer: each file becomes a picture, a PDF 
 
 **What a crate does not know.** ArcForge has a check in its PDF preview for the edition that is built. This check stays there. The crate only says that a file needs a password, as a value.
 
-**Colors.** A picture keeps the values of the file, and the result names their color profile. Depaper writes both into a PDF. If a crate makes sRGB one day, this is a choice of the caller ([#3](https://github.com/stokaro/uturis/issues/3)).
-
 **Systems.** ArcForge ships for Linux, macOS and Windows, each on x86-64 and ARM64. So all crates build and pass their tests on these six, with Rust 1.100.1 and edition 2024.
 
 **Versions.** Each program names a commit of this repository. `arcforge-core` is on crates.io, and a published crate cannot depend on one that exists only in Git. So the parts that the interface of ArcForge uses come first. Its core can use HTML and Markdown from here only after these crates are on crates.io too, and that needs a yes of the owner.
@@ -68,6 +66,7 @@ Some limits inside of the changed `hayro-syntax` stay constants, because its par
 ## Still open
 
 - Does a child process with limits become a crate here later ([#10](https://github.com/stokaro/uturis/issues/10))?
+- Can a caller ask for sRGB later ([#3](https://github.com/stokaro/uturis/issues/3))? Today `uturis-picture` gives the colors as they are in the file and names their profile, and both programs work with that.
 
 ## Rules for code that moves
 
