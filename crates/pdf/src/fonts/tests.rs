@@ -709,7 +709,12 @@ fn characters_that_are_left_out_are_counted() {
         );
         draw(&page).unwrap()
     };
-    let count = |count| vec![NotShown::Characters { count }];
+    let count = |count| {
+        vec![NotShown::Characters {
+            count,
+            known: Vec::new(),
+        }]
+    };
     assert_eq!(shown("ArialMT", "<00240025>").not_shown, []);
     assert_eq!(shown("ArialMT", "<0024FFF00025FFF1>").not_shown, count(2));
     assert_eq!(shown("Calibri", "<00240025>").not_shown, count(2));

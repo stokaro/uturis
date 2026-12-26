@@ -34,8 +34,10 @@
 //! TIFF with Lab, JBIG, JPEG 2000 or WebP, with 32 bits in tiles for each color alone, with fewer
 //! pixels for the colors than for the brightness if each is stored alone, or with a fax of group 4
 //! that has more than 65,535 rows in one strip. It is also true for DDS with sides that are no
-//! multiple of 4. HEIC and AVIF are known formats, and not read. HEIC is planned. SVG is planned as
-//! a function of its own, because an SVG has no size in pixels and needs fonts.
+//! multiple of 4. HEIC and AVIF are known formats, and not read. HEIC is planned.
+//!
+//! An SVG has no size in pixels and needs fonts, so [`PictureFile`] does not read it, and
+//! [`Drawing`] does, see [Drawings](#drawings).
 //!
 //! # Cut and damaged files
 //!
@@ -164,14 +166,62 @@
 //! - CMYK becomes RGB with a simple formula, see [`Channels::Cmyk`] and [`JpegInfo`].
 //! - Palettes become RGB, and black and white becomes gray.
 //!
+//! # Drawings
+//!
+//! [`Drawing`] draws SVG files with [`resvg`](https://docs.rs/resvg). It needs the feature `svg`,
+//! which is off by default, because it makes a program about 4 MB larger. Without it, an SVG is
+//! still a known format, and [`Drawing::open`] gives [`Error::NotSupported`].
+//!
+//! The program gives the fonts, and the size of the result. A drawing uses no other file: no
+//! picture, style sheet or font at an address or in a folder, and no entity from another file. The
+//! result says what it does not show:
+//!
+//! - [`NotShown::Outside`]: places that need such another file.
+//! - [`NotShown::Script`] and [`NotShown::Movement`]: nothing runs, and nothing moves. The result is
+//!   what the file shows without them.
+//! - [`NotShown::Html`]: HTML inside of a drawing. Its words are in [`Drawing::text`].
+//! - [`NotShown::Parts`]: parts that the library does not know, such as text from old versions of
+//!   Inkscape (`flowRoot`), and fonts inside of the file.
+//! - [`NotShown::Characters`]: characters that no font of the program has.
+//! - [`NotShown::Images`]: pictures inside of the file that this crate cannot read. An SVG inside of
+//!   an SVG is one of them. The others are decoded with the limits and the notes of
+//!   [`PictureFile`].
+//!
+//! Files in UTF-8, UTF-16, Latin-1 and the table 1252 of Windows are read, and also files that do
+//! not name the namespace of SVG. A file that is packed with gzip (`.svgz`) has to be unpacked
+//! first.
+//!
+//! **A small file can want more than any computer has,** for example with copies of copies or with
+//! filters over the whole picture. The library cannot be stopped, and it does not say what it needs.
+//! So the crate counts the elements with all copies, the points, the pixels of each layer and the
+//! steps of each filter before the library begins. An estimate of more than a second is
+//! [`Error::Limit`] with [`LimitKind::WorkTime`], and more memory than [`Limits::decoder_bytes`] for
+//! the layers is one too. The estimate is for a usual computer of today. In a test with 78,000
+//! random drawings on a very busy one, the longest took 2.5 seconds. A file with numbers above a
+//! billion, or with more than 200 levels of elements or copies, is not supported. This depth fits
+//! into a stack of 2 MB.
+//!
+//! The library ends the program at some rare drawings. The checks find those that we know, and a
+//! `catch_unwind` around the library makes an error of the others. The program still writes the
+//! message of its panic hook then. With `panic = "abort"`, such a file would end the program.
+//!
 //! [`Error::Damaged`]: uturis_base::Error::Damaged
 //! [`Error::EndMissing`]: uturis_base::Error::EndMissing
 //! [`Error::NotSupported`]: uturis_base::Error::NotSupported
 //! [`Gap::EndMissing`]: uturis_base::Gap::EndMissing
+//! [`Error::Limit`]: uturis_base::Error::Limit
+//! [`LimitKind::WorkTime`]: uturis_base::LimitKind::WorkTime
 //! [`Limits`]: uturis_base::Limits
 //! [`Limits::pixels`]: uturis_base::Limits::pixels
 //! [`Limits::decoder_bytes`]: uturis_base::Limits::decoder_bytes
+//! [`NotShown::Characters`]: uturis_base::NotShown::Characters
 //! [`NotShown::Depth`]: uturis_base::NotShown::Depth
+//! [`NotShown::Html`]: uturis_base::NotShown::Html
+//! [`NotShown::Images`]: uturis_base::NotShown::Images
+//! [`NotShown::Movement`]: uturis_base::NotShown::Movement
+//! [`NotShown::Outside`]: uturis_base::NotShown::Outside
+//! [`NotShown::Parts`]: uturis_base::NotShown::Parts
+//! [`NotShown::Script`]: uturis_base::NotShown::Script
 //! [`Stop`]: uturis_base::Stop
 
 mod end;
@@ -186,10 +236,12 @@ mod png;
 mod reduce;
 #[cfg(test)]
 mod samples;
+mod svg;
 mod tiff;
 mod whole;
 
 pub use file::{PictureFile, Request, Size};
 pub use format::Format;
 pub use info::{Channels, Direction, Info, JpegInfo, Profile, Resolution};
+pub use svg::{DrawRequest, Drawing, Fonts, UsualFont, WantedFonts};
 pub use uturis_base::{Picture, Pixels};

@@ -253,8 +253,11 @@ fn the_texts_of_the_notes_say_what_the_result_shows() {
             "pictures that could not be decoded: 2",
         ),
         (
-            NotShown::Characters { count: 3 },
-            "characters that are left out, because the file does not have their font: 3",
+            NotShown::Characters {
+                count: 3,
+                known: vec!['a', 'b'],
+            },
+            "characters that are not shown, because there is no font for them: 3",
         ),
         (
             NotShown::Fonts { count: 1 },
@@ -263,6 +266,23 @@ fn the_texts_of_the_notes_say_what_the_result_shows() {
         (
             NotShown::Annotations { count: 4 },
             "notes and form fields that are not drawn: 4",
+        ),
+        (
+            NotShown::Outside { count: 5 },
+            "places that need something outside: 5",
+        ),
+        (
+            NotShown::Script,
+            "the file has a script, and it did not run",
+        ),
+        (
+            NotShown::Movement,
+            "the file has a movement, and it is not shown",
+        ),
+        (NotShown::Html { count: 6 }, "places with HTML: 6"),
+        (
+            NotShown::Parts { count: 7 },
+            "places with a part that is not drawn: 7",
         ),
     ] {
         assert_eq!(what.to_string(), text);

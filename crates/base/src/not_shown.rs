@@ -2,7 +2,7 @@ use std::fmt;
 
 /// Something that the file has, and that a result does not show. A result carries a list of these.
 ///
-/// It has what pictures and the pages of PDF files need. The texts are for logs, as those of
+/// It has what pictures, drawings and the pages of PDF files need. The texts are for logs, as those of
 /// [`Error`](crate::Error).
 ///
 /// A program names all kinds in its `match`, without `_`. A new kind then does not compile there,
@@ -27,15 +27,21 @@ pub enum NotShown {
     },
     /// The colors have this many bits for each channel, and the result has 8.
     Depth { bits: u8 },
-    /// Pictures inside of a page, or the masks of pictures, could not be decoded or are over a
-    /// limit. The page is without them.
+    /// Pictures inside of a page or a drawing, or the masks of pictures, could not be decoded or are
+    /// over a limit. The result is without them.
     Images {
         /// How many. One that the page shows twice counts twice.
         count: u32,
     },
-    /// Characters of a text are left out, because the file does not have the font, and nobody knows
-    /// how they look. Their place is empty.
-    Characters { count: u32 },
+    /// Characters of a text are not there, because the file does not have the font and nobody knows
+    /// how they look, or because no font that the program gave has them. Their place is empty, or
+    /// has the box of a font for this.
+    Characters {
+        /// How many. One that is there twice counts twice.
+        count: u32,
+        /// Which ones, each once. A PDF can have only the numbers of glyphs, and then this is empty.
+        known: Vec<char>,
+    },
     /// Fonts in the file could not be read. Their text is shown with another font, and characters
     /// that this one does not have are left out.
     Fonts {
@@ -45,6 +51,17 @@ pub enum NotShown {
     /// Notes, stamps, form fields with a value, links with a frame, and other things that are on a page
     /// and not a part of its contents. Those that nobody would see anyway do not count.
     Annotations { count: u32 },
+    /// Places that need something outside of the file, such as a picture or a font on a server. No
+    /// crate opens another file or an address.
+    Outside { count: u32 },
+    /// A script. No crate runs one, so the result shows only what is there without it.
+    Script,
+    /// Something that moves. The result shows it as it is without the movement.
+    Movement,
+    /// Places with HTML inside of a drawing.
+    Html { count: u32 },
+    /// Places with a part of the format that the crate does not draw.
+    Parts { count: u32 },
 }
 
 /// Why a part is missing. A `match` names both kinds, for the same reason as with [`NotShown`].
@@ -110,9 +127,10 @@ impl fmt::Display for NotShown {
             Self::Images { count } => {
                 write!(formatter, "pictures that could not be decoded: {count}")
             }
-            Self::Characters { count } => write!(
+            // A log must not have words of the file, so it does not say which ones.
+            Self::Characters { count, .. } => write!(
                 formatter,
-                "characters that are left out, because the file does not have their font: {count}"
+                "characters that are not shown, because there is no font for them: {count}"
             ),
             Self::Fonts { count } => write!(formatter, "fonts that could not be read: {count}"),
             Self::Annotations { count } => {
@@ -120,6 +138,15 @@ impl fmt::Display for NotShown {
                     formatter,
                     "notes and form fields that are not drawn: {count}"
                 )
+            }
+            Self::Outside { count } => {
+                write!(formatter, "places that need something outside: {count}")
+            }
+            Self::Script => formatter.write_str("the file has a script, and it did not run"),
+            Self::Movement => formatter.write_str("the file has a movement, and it is not shown"),
+            Self::Html { count } => write!(formatter, "places with HTML: {count}"),
+            Self::Parts { count } => {
+                write!(formatter, "places with a part that is not drawn: {count}")
             }
         }
     }
