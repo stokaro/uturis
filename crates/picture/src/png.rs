@@ -5,7 +5,7 @@ use uturis_base::{Error, Instead, LimitKind, Limits, Result, Source, Stop};
 
 use crate::info::{Channels, Direction, Info, Profile, Resolution};
 use crate::pixels::{Decoded, Note, allow_gap, check_result, data_error, depth, limit, rounded};
-use crate::reduce::{Canvas, gray_alpha, same};
+use crate::reduce::{Alpha, Canvas, gray_alpha, same};
 use crate::{Format, Size, exif};
 
 /// The first column and row of each Adam7 pass, and the distance to the next ones.
@@ -222,6 +222,7 @@ fn read_rows(
     };
     Ok(Decoded {
         image,
+        alpha: Alpha::Straight,
         direction,
         notes,
     })
