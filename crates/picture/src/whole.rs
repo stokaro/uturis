@@ -2,11 +2,14 @@
 
 use image::codecs::{gif::GifDecoder, png::PngDecoder, webp::WebPDecoder};
 use image::error::UnsupportedErrorKind;
-use image::{AnimationDecoder, DynamicImage, ImageDecoder, ImageError, ImageReader};
+use image::{
+    AnimationDecoder, ColorType, DynamicImage, GrayAlphaImage, GrayImage, ImageDecoder, ImageError,
+    ImageReader, RgbImage, RgbaImage,
+};
 use uturis_base::{Error, LimitKind, Limits, Result, Source};
 
 use crate::info::{Channels, Direction, Info, Profile, Resolution};
-use crate::pixels::{Decoded, allow_gap, check_result, check_whole, data_error, depth};
+use crate::pixels::{Decoded, allow_gap, check_result, check_whole, data_error, depth, filled};
 use crate::{Format, Size, exif};
 
 pub(crate) fn info(
@@ -75,7 +78,7 @@ fn bmp_resolution(head: &[u8]) -> Option<Resolution> {
     Resolution::new(x, y, Resolution::PER_METER)
 }
 
-fn channel_bits(color: image::ColorType) -> u8 {
+fn channel_bits(color: ColorType) -> u8 {
     (color.bits_per_pixel() / u16::from(color.channel_count())) as u8
 }
 
@@ -91,15 +94,33 @@ pub(crate) fn decode(
 }
 
 fn read(source: &mut Source<'_>, format: Format, size: Size, limits: &Limits) -> Result<Decoded> {
+    let stop = source.stop();
     let problem = |error| image_error(error, format, limits);
     let mut decoder = open(source, format, limits)?;
     let (width, height) = decoder.dimensions();
     check_result([width, height], size, limits)?;
     check_whole([width, height], decoder.total_bytes(), limits)?;
     let direction = Direction::from_image(decoder.orientation().map_err(problem)?);
-    let notes = depth(channel_bits(decoder.color_type()));
+    let color = decoder.color_type();
+    let notes = depth(channel_bits(color));
+    if channel_bits(color) > 8 {
+        return Ok(Decoded {
+            image: DynamicImage::from_decoder(decoder).map_err(problem)?,
+            direction,
+            notes,
+        });
+    }
+    // `from_decoder` does the same, but nothing can stop it while it fills the memory with zeros.
+    let mut bytes = filled(0, decoder.total_bytes(), limits, stop)?;
+    decoder.read_image(&mut bytes).map_err(problem)?;
+    let image = match color {
+        ColorType::L8 => GrayImage::from_raw(width, height, bytes).map(DynamicImage::from),
+        ColorType::La8 => GrayAlphaImage::from_raw(width, height, bytes).map(DynamicImage::from),
+        ColorType::Rgb8 => RgbImage::from_raw(width, height, bytes).map(DynamicImage::from),
+        _ => RgbaImage::from_raw(width, height, bytes).map(DynamicImage::from),
+    };
     Ok(Decoded {
-        image: DynamicImage::from_decoder(decoder).map_err(problem)?,
+        image: image.ok_or_else(|| Error::damaged("its size is not possible"))?,
         direction,
         notes,
     })
@@ -169,6 +190,10 @@ fn read_frame(
             let mut decoder = WebPDecoder::new(source).map_err(problem)?;
             check(decoder.dimensions())?;
             let orientation = decoder.orientation().map_err(problem)?;
+            // Without a color, the decoder does not clear the frames that have to be cleared.
+            decoder
+                .set_background_color(image::Rgba([0; 4]))
+                .map_err(problem)?;
             (decoder.into_frames(), Direction::from_image(orientation))
         }
         Format::Png => {
@@ -255,6 +280,10 @@ fn image_error(error: ImageError, format: Format, limits: &Limits) -> Error {
             _ => error.to_string(),
         }),
         ImageError::IoError(error) => data_error(&error),
+        // The decoder says this for sides that are no multiple of 4, as other programs write them.
+        ImageError::Parameter(_) if format == Format::Dds => {
+            Error::not_supported("a DDS with this size")
+        }
         _ if has_text => Error::damaged("a part of the file has a wrong form"),
         // The message without the name of the format before it.
         ImageError::Decoding(error) => Error::damaged(

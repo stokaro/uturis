@@ -32,5 +32,5 @@ fn average<const N: usize>(side: u32, pixel: impl Fn(u32, u32) -> [u8; N]) -> Dy
     for y in 0..SIZE[1] {
         canvas.add([0, y], 1, (0..SIZE[0]).map(|x| pixel(x, y)));
     }
-    canvas.finish().unwrap()
+    canvas.finish(&Stop::new()).unwrap()
 }

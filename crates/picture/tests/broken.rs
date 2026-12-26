@@ -252,14 +252,95 @@ fn damage_is_not_called_a_missing_end() {
             "{format:?}: {error:?}"
         );
         let picture = decode(&bytes, &Request::full().with_gaps()).unwrap();
-        let Some((Some(missing), Gap::Damaged)) = rows(&picture) else {
-            panic!("{format:?}: {:?}", picture.not_shown);
-        };
-        assert!((1..640).contains(&missing), "{format:?}: {missing}");
+        // Rows before the damage can be wrong too, so nobody can count them.
+        assert_eq!(rows(&picture), Some((None, Gap::Damaged)), "{format:?}");
         let whole = decode(&encode(&image, format), &Request::full()).unwrap();
-        for y in 0..640 - missing {
-            assert_eq!(at(&picture, 30, y), at(&whole, 30, y), "{format:?} {y}");
+        assert_eq!(at(&picture, 30, 0), at(&whole, 30, 0), "{format:?}");
+    }
+}
+
+#[test]
+fn a_number_of_missing_rows_is_never_too_small() {
+    let (width, height) = (40, 300);
+    let gray = |x, y| common::noise(x / 5, y);
+    let png = |most| {
+        let mut info = png::Info::with_size(width, height);
+        info.color_type = png::ColorType::Grayscale;
+        let rows = (0..height).map(|y| {
+            let row = (0..width).map(|x| gray(x, y));
+            std::iter::once(0).chain(row).collect()
+        });
+        common::png_in_chunks(info, flate2::Compression::fast(), rows, most)
+    };
+    let image = image::GrayImage::from_fn(width, height, |x, y| image::Luma([gray(x, y)]));
+    let image = DynamicImage::from(image);
+    let files = [
+        ("PNG in one chunk", png(usize::MAX)),
+        ("PNG in many chunks", png(300)),
+        ("JPEG", encode(&image, ImageFormat::Jpeg)),
+        ("TIFF", common::packed_tiff(&image, 11)),
+    ];
+    for (name, bytes) in files {
+        let whole = decode(&bytes, &Request::full()).unwrap();
+        let (mut shown, mut numbers) = (0, 0);
+        for place in (60..bytes.len()).step_by(bytes.len() / 400 + 1) {
+            let mut damaged = bytes.clone();
+            damaged[place] ^= 0x24;
+            let Ok(picture) = decode(&damaged, &Request::full().with_gaps()) else {
+                continue;
+            };
+            let Some((missing, why)) = rows(&picture) else {
+                continue;
+            };
+            assert_eq!(why, Gap::Damaged, "{name}: {place}");
+            shown += 1;
+            let Some(missing) = missing else {
+                continue;
+            };
+            numbers += 1;
+            let is_wrong = |y: &u32| (0..width).any(|x| at(&picture, x, *y) != at(&whole, x, *y));
+            let wrong = (0..height).filter(is_wrong).count() as u32;
+            assert!(
+                wrong <= missing,
+                "{name}: {place}: {wrong} rows are wrong, and not {missing}"
+            );
         }
+        assert!(shown > 10, "{name}: {shown}");
+        assert_eq!(numbers > 0, name == "TIFF", "{name}: {numbers}");
+    }
+}
+
+/// The mark at the end has two bytes. One of them stands before a cut in every 130th file.
+#[test]
+fn no_cut_of_a_jpeg_or_gif_is_called_damaged() {
+    let image = image::RgbImage::from_fn(160, 120, |x, y| {
+        image::Rgb([common::noise(x, y), common::noise(y, x), (x * y) as u8])
+    });
+    let image = DynamicImage::from(image);
+    for format in [ImageFormat::Jpeg, ImageFormat::Gif] {
+        let bytes = encode(&image, format);
+        let mark = if format == ImageFormat::Jpeg {
+            [0xff, 0xd9]
+        } else {
+            [0, 0x3b]
+        };
+        let mut looks = 0;
+        // The data begins after the head.
+        for length in 1200..bytes.len() - 2 {
+            let last = &bytes[length - 2..length];
+            let is_half = last[0] == mark[0] || last[1] == mark[1];
+            // Both bytes are there by chance in one of 65,536 files.
+            if last == mark || !is_half && !length.is_multiple_of(199) {
+                continue;
+            }
+            looks += usize::from(is_half);
+            let error = decode(&bytes[..length], &Request::full()).err();
+            assert!(
+                matches!(error, Some(Error::EndMissing)),
+                "{format:?} at {length}: {error:?}"
+            );
+        }
+        assert!(looks > 30, "{format:?}: {looks}");
     }
 }
 

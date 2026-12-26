@@ -4,7 +4,7 @@
 use image::{DynamicImage, GrayImage, RgbImage, RgbaImage};
 use uturis_base::{Error, LimitKind, Limits, Result, Stop};
 
-use crate::pixels::{filled, limit};
+use crate::pixels::{filled, limit, small_size};
 
 /// A wider image would need a large table of columns alone.
 const MAX_WIDTH: u64 = 16 * 1024 * 1024;
@@ -54,9 +54,8 @@ impl<const N: usize> Canvas<N> {
                 store: Store::Same(filled(empty, bytes, limits, stop)?),
             });
         }
-        let target = u64::from(side.min(u16::MAX.into()));
-        let scaled = |length: u64| (length * target / longest).max(1) as u32;
-        let size = [scaled(width), scaled(height)];
+        let size = small_size(source, side.min(u16::MAX.into()));
+        let size = [size.0, size.1];
         // The sums of one result pixel must fit 32 bits.
         let samples = width.div_ceil(u64::from(size[0])) * height.div_ceil(u64::from(size[1]));
         if width > MAX_WIDTH || samples > u64::from(u32::MAX / 255) {
@@ -65,7 +64,8 @@ impl<const N: usize> Canvas<N> {
             )));
         }
         let count = u64::from(size[0]) * u64::from(size[1]);
-        let bytes = check(count * size_of::<[u32; N]>() as u64)?;
+        let table = width * size_of::<u16>() as u64;
+        let bytes = check(count * size_of::<[u32; N]>() as u64 + table)?;
         let mut columns = Vec::new();
         let mut sums = Vec::new();
         columns
@@ -108,7 +108,7 @@ impl<const N: usize> Canvas<N> {
         }
     }
 
-    pub fn finish(self) -> Result<DynamicImage> {
+    pub fn finish(self, stop: &Stop) -> Result<DynamicImage> {
         let [width, height] = self.size;
         let bytes = match self.store {
             Store::Same(bytes) => bytes,
@@ -117,6 +117,7 @@ impl<const N: usize> Canvas<N> {
                 let rows = samples(self.source[1], height);
                 let mut bytes = Vec::with_capacity(sums.len() * N);
                 for (sums, &rows) in sums.chunks(width as usize).zip(&rows) {
+                    stop.check()?;
                     for (sum, &columns) in sums.iter().zip(&columns) {
                         let count = u64::from(columns) * u64::from(rows);
                         bytes.extend(average(sum, count));
@@ -198,7 +199,7 @@ mod tests {
                 canvas.add([first, y], 2, row);
             }
         }
-        let image = canvas.finish().unwrap().into_rgba8();
+        let image = canvas.finish(&Stop::new()).unwrap().into_rgba8();
         assert_eq!(image.dimensions(), (5, 3));
         for (x, y, found) in image.enumerate_pixels() {
             assert_eq!(found.0, source(x, y), "{x} {y}");
@@ -223,9 +224,12 @@ mod tests {
                 gray.add([0, y], 1, row.clone().map(|value| [value]));
                 rgba.add([0, y], 1, row.map(|value| [value, value, value, 255]));
             }
-            let gray = gray.finish().unwrap();
+            let gray = gray.finish(&Stop::new()).unwrap();
             assert!(matches!(gray, DynamicImage::ImageLuma8(_)));
-            assert_eq!(gray.into_rgba8(), rgba.finish().unwrap().into_rgba8());
+            assert_eq!(
+                gray.into_rgba8(),
+                rgba.finish(&Stop::new()).unwrap().into_rgba8()
+            );
         }
     }
 
@@ -239,12 +243,25 @@ mod tests {
                 gray.add([0, y], 1, [[10]; 4].into_iter());
                 rgba.add([0, y], 1, [[10, 10, 10, 255]; 4].into_iter());
             }
-            let (gray, rgba) = (gray.finish().unwrap(), rgba.finish().unwrap());
+            let (gray, rgba) = (
+                gray.finish(&Stop::new()).unwrap(),
+                rgba.finish(&Stop::new()).unwrap(),
+            );
             let (gray, rgba) = (gray.into_luma8(), rgba.into_rgba8());
             assert_eq!((gray[(0, 0)].0, gray[(0, side - 1)].0), ([10], [255]));
             assert_eq!(rgba[(0, 0)].0, [10, 10, 10, 255]);
             assert_eq!(rgba[(0, side - 1)].0, [0; 4]);
         }
+    }
+
+    /// The averages of four million pixels take time after the last row too.
+    #[test]
+    fn a_stop_ends_the_averages() {
+        let stop = Stop::new();
+        let mut canvas = Canvas::<1>::new([40, 40], 20, &Limits::default(), &stop).unwrap();
+        canvas.add([0, 0], 1, [[10]; 40].into_iter());
+        stop.stop();
+        assert!(matches!(canvas.finish(&stop), Err(Error::Stopped)));
     }
 
     #[test]
@@ -264,7 +281,7 @@ mod tests {
     fn a_transparent_pixel_gives_no_color() {
         let mut canvas = Canvas::<4>::new([2, 1], 1, &Limits::default(), &Stop::new()).unwrap();
         canvas.add([0, 0], 1, [[200, 100, 50, 255], [0, 255, 0, 0]].into_iter());
-        let reduced = canvas.finish().unwrap().into_rgba8();
+        let reduced = canvas.finish(&Stop::new()).unwrap().into_rgba8();
         assert_eq!(reduced.get_pixel(0, 0).0, [200, 100, 50, 128]);
     }
 
@@ -276,9 +293,9 @@ mod tests {
             assert!(new(source, 2048).is_err(), "{source:?}");
         }
         assert_eq!(new([40_000, 3], 2048).unwrap().size, [2048, 1]);
-        // 2600 × 2600 sums of 16 bytes, and 6000 × 6000 pixels of 4 bytes.
+        // 2600 × 2600 sums of 16 bytes with 2 for each column, and 6000 × 6000 pixels of 4 bytes.
         for (source, side, bytes) in [
-            ([40_000, 40_000], 2600, 108_160_000),
+            ([40_000, 40_000], 2600, 108_240_000),
             ([6000, 6000], 6000, 144_000_000),
         ] {
             let error = new(source, side).unwrap_err();

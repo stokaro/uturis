@@ -9,7 +9,7 @@ use uturis_base::{Error, Instead, LimitKind, Limits, Result, Source, Stop};
 
 use crate::info::{Channels, Direction, Info, Profile, Resolution};
 use crate::pixels::{
-    Decoded, Note, allow_gap, check_result, check_whole, data_error, depth, limit,
+    Decoded, Note, allow_gap, check_result, check_whole, data_error, depth, limit, rounded,
 };
 use crate::reduce::{Canvas, gray_alpha, same};
 use crate::{Format, Size, whole};
@@ -88,19 +88,20 @@ pub(crate) fn pointer(source: &mut Source<'_>, place: u64) -> Result<(u64, Vec<u
 /// Whether two strips or tiles that follow each other are both behind the end of the file. One
 /// wrong number cannot do that.
 pub(crate) fn is_cut(source: &mut Source<'_>, size: u64, limits: &Limits) -> Result<bool> {
-    let lists = Decoder::new(source.restart()).and_then(|decoder| {
-        let mut decoder = decoder.with_limits(tiff_limits(limits));
+    let lists = decoder(source.restart(), limits).and_then(|mut decoder| {
         let (places, sizes) = match decoder.get_chunk_type() {
             ChunkType::Strip => (Tag::StripOffsets, Tag::StripByteCounts),
             ChunkType::Tile => (Tag::TileOffsets, Tag::TileByteCounts),
         };
-        let mut list = |tag| decoder.find_tag_unsigned_vec::<u64>(tag);
+        let mut list = |tag| {
+            let list = decoder.find_tag_unsigned_vec::<u64>(tag);
+            list.map_err(|error| tiff_error(error, limits))
+        };
         Ok((
             list(places)?.unwrap_or_default(),
             list(sizes)?.unwrap_or_default(),
         ))
     });
-    let lists = lists.map_err(|error| tiff_error(error, limits));
     let (places, sizes) = match source.settle(lists) {
         Ok(lists) => lists,
         Err(error @ (Error::Read(_) | Error::Stopped | Error::OutOfTime)) => return Err(error),
@@ -200,9 +201,7 @@ const PALETTE: u16 = 3;
 
 fn read_info(source: &mut Source<'_>, frames: u32, limits: &Limits) -> Result<Info> {
     let problem = |error| tiff_error(error, limits);
-    let mut decoder = Decoder::new(source.restart())
-        .map_err(problem)?
-        .with_limits(tiff_limits(limits));
+    let mut decoder = decoder(source.restart(), limits)?;
     let (width, height) = decoder.dimensions().map_err(problem)?;
     let photometric = decoder.find_tag_unsigned::<u16>(Tag::PhotometricInterpretation);
     let photometric = photometric.map_err(problem)?.unwrap_or(0);
@@ -264,14 +263,48 @@ fn tiff_limits(limits: &Limits) -> TiffLimits {
     own
 }
 
+/// Opens the first page that the source shows, if its lists of strips or tiles are not too long. The
+/// decoder reads them at once, without a limit of ours.
+fn decoder<'a, 'b>(
+    source: &'a mut Source<'b>,
+    limits: &Limits,
+) -> Result<Decoder<&'a mut Source<'b>>> {
+    match check_lists(source, limits) {
+        // The decoder says it better.
+        Ok(()) | Err(Error::Damaged { .. } | Error::EndMissing) => {}
+        Err(error) => return Err(error),
+    }
+    let decoder = Decoder::new(source.restart()).map_err(|error| tiff_error(error, limits))?;
+    Ok(decoder.with_limits(tiff_limits(limits)))
+}
+
+fn check_lists(source: &mut Source<'_>, limits: &Limits) -> Result<()> {
+    /// The memory for one number of a list: 32 for its first form, 8 for the last one, and the same
+    /// 8 twice for the list before it.
+    const BYTES: u64 = 56;
+    let mut head = Numbers::new(source.restart())?;
+    let place = head.first()?;
+    let (count, entry) = if head.is_big { (8, 20) } else { (2, 12) };
+    for index in 0..head.number(place, count)?.min(u16::MAX.into()) {
+        let entry = place + count + index * entry;
+        let is_list = matches!(head.number(entry, 2)?, 273 | 279 | 324 | 325);
+        let needed = head.number(entry + 4, head.size())?.saturating_mul(BYTES);
+        if is_list && needed > limits.decoder_bytes {
+            return Err(limit(LimitKind::DecoderBytes, limits.decoder_bytes, needed));
+        }
+    }
+    Ok(())
+}
+
 /// Opens a page, and refuses it if a row of a strip or tile is over the limit. The decoder may
 /// allocate one such row from the declared width alone, which a file of a few bytes can put near
 /// 2^32 pixels.
-fn open<R: Read + Seek>(input: R, limits: &Limits) -> Result<Decoder<R>> {
+fn open<'a, 'b>(
+    source: &'a mut Source<'b>,
+    limits: &Limits,
+) -> Result<Decoder<&'a mut Source<'b>>> {
     let problem = |error| tiff_error(error, limits);
-    let mut decoder = Decoder::new(input)
-        .map_err(problem)?
-        .with_limits(tiff_limits(limits));
+    let mut decoder = decoder(source, limits)?;
     let samples = decoder
         .find_tag_unsigned::<u16>(Tag::SamplesPerPixel)
         .map_err(problem)?
@@ -336,6 +369,12 @@ struct Page {
     bits: u8,
 }
 
+/// Whether the first number after the colors of a pixel is alpha.
+fn has_alpha(decoder: &mut Decoder<&mut Source<'_>>) -> tiff::TiffResult<bool> {
+    let extra = decoder.find_tag_unsigned_vec::<u16>(Tag::ExtraSamples)?;
+    Ok(matches!(extra.unwrap_or_default().first(), Some(1 | 2)))
+}
+
 fn page(decoder: &mut Decoder<&mut Source<'_>>, limits: &Limits) -> Result<Page> {
     let problem = |error| tiff_error(error, limits);
     check_packing(decoder).map_err(problem)??;
@@ -345,7 +384,11 @@ fn page(decoder: &mut Decoder<&mut Source<'_>>, limits: &Limits) -> Result<Page>
         // A scan in black and white packs eight pixels in a byte.
         ColorType::Gray(1) => Some(Form::BlackAndWhite),
         ColorType::Gray(8 | 16) => Some(Form::Gray),
-        ColorType::GrayA(8 | 16) => Some(Form::GrayAlpha),
+        // The decoder has no name of its own for gray with alpha.
+        ColorType::Multiband {
+            bit_depth: 8 | 16,
+            num_samples: 2,
+        } if has_alpha(decoder).map_err(problem)? => Some(Form::GrayAlpha),
         ColorType::RGB(8 | 16) => Some(Form::Rgb),
         ColorType::RGBA(8 | 16) => Some(Form::Rgba),
         ColorType::CMYK(8 | 16) => Some(Form::Cmyk),
@@ -375,8 +418,9 @@ pub(crate) fn decode(
     let page = source.settle(page)?;
     check_result(page.size, size, limits)?;
     let is_deep = page.bits > 8;
+    // `image` does not know gray with alpha.
     if let Some(form) = page.form
-        && !is_deep
+        && (!is_deep || form == Form::GrayAlpha)
     {
         let [width, height] = page.size.map(u64::from);
         let bytes = width * height * form.channels();
@@ -388,7 +432,6 @@ pub(crate) fn decode(
         };
         return parts(source, side, limits, may_have_gaps);
     }
-    // `image` rounds 16 bits to the nearest value, and not down.
     match whole::decode(source, Format::Tiff, size, limits) {
         Err(Error::Limit { .. }) if page.form.is_some() => {}
         Err(Error::EndMissing | Error::Damaged { .. }) if page.form.is_some() && may_have_gaps => {}
@@ -454,7 +497,7 @@ fn read_parts(
             part.each_row(&mut decoder, whole, &mut lost, |at, columns, row| {
                 canvas.add(at, 1, $pixels(row).take(columns as usize));
             })?;
-            canvas.finish()?
+            canvas.finish(stop)?
         }};
     }
     let image = match form {
@@ -526,14 +569,6 @@ impl Part<'_> {
                     continue;
                 }
             };
-            let samples = match part {
-                DecodingResult::U8(samples) => samples,
-                // The high byte, as the PNG reader takes.
-                DecodingResult::U16(samples) => {
-                    samples.iter().map(|sample| (sample >> 8) as u8).collect()
-                }
-                _ => return Err(not_in_parts()),
-            };
             lost.has_any = true;
             let row_bytes = match self.form {
                 Form::BlackAndWhite => columns.div_ceil(8) as usize,
@@ -542,9 +577,24 @@ impl Part<'_> {
                 Form::Rgb => columns as usize * 3,
                 Form::Rgba | Form::Cmyk => columns as usize * 4,
             };
-            for (y, row) in (y..height).zip(samples.chunks_exact(row_bytes.max(1))) {
-                self.stop.check()?;
-                draw([x, y], columns, row);
+            let row_bytes = row_bytes.max(1);
+            match part {
+                DecodingResult::U8(samples) => {
+                    for (y, row) in (y..height).zip(samples.chunks_exact(row_bytes)) {
+                        self.stop.check()?;
+                        draw([x, y], columns, row);
+                    }
+                }
+                DecodingResult::U16(samples) => {
+                    let mut short = Vec::new();
+                    for (y, row) in (y..height).zip(samples.chunks_exact(row_bytes)) {
+                        self.stop.check()?;
+                        short.clear();
+                        short.extend(row.iter().map(|sample| rounded(*sample)));
+                        draw([x, y], columns, &short);
+                    }
+                }
+                _ => return Err(not_in_parts()),
             }
         }
         Ok(())
@@ -612,6 +662,8 @@ fn tiff_error(error: TiffError, limits: &Limits) -> Error {
             needed: None,
         },
         TiffError::UnsupportedError(error) => Error::not_supported(error.to_string()),
+        // It says this for a fax with more than 65,535 rows in one strip.
+        TiffError::IntSizeError => Error::not_supported("a TIFF with a strip of this size"),
         TiffError::IoError(error) => data_error(&error),
         error => Error::damaged(error.to_string()),
     }
@@ -670,7 +722,7 @@ mod tests {
         let rgba: Vec<u8> = pixels().flatten().collect();
         let wide: Vec<u16> = rgb()
             .iter()
-            .map(|&sample| u16::from(sample) << 8 | 0x7f)
+            .map(|&sample| u16::from(sample) * 257)
             .collect();
         let sixteen = tiff_of(|encoder| {
             let mut image = encoder.new_image::<RGB16>(SIZE[0], SIZE[1]).unwrap();
@@ -746,7 +798,9 @@ mod tests {
         bytes.extend((tags.len() as u16).to_le_bytes());
         for (tag, count, values) in &tags {
             bytes.extend(tag.to_le_bytes());
-            bytes.extend(4u16.to_le_bytes());
+            // The decoder wants short numbers for the kind of a number that is no color.
+            let kind = if *tag == 338 { 3u16 } else { 4 };
+            bytes.extend(kind.to_le_bytes());
             bytes.extend(count.to_le_bytes());
             let value = if *count > 1 {
                 lists + if *tag == offsets { 0 } else { *count * 4 }
@@ -916,5 +970,71 @@ mod tests {
 
         let error = reduced(&bytes[..bytes.len() - 32 * 12], 2048, true, &Stop::new());
         assert!(matches!(error.err(), Some(Error::Damaged { .. })));
+    }
+    #[test]
+    fn gray_with_alpha_becomes_rgba() {
+        let pixels = || (0..SIZE[1]).flat_map(|y| (0..SIZE[0]).map(move |x| pixel(x, y)));
+        for (bits, alpha) in [(8, 2), (16, 2), (8, 1)] {
+            let samples = pixels().flat_map(|[gray, _, _, alpha]| [gray, alpha]);
+            let data = match bits {
+                8 => samples.collect(),
+                _ => samples.flat_map(|sample| [sample, sample]).collect(),
+            };
+            let entries = [
+                (256, SIZE[0]),
+                (257, SIZE[1]),
+                (258, bits),
+                (259, 1),
+                (262, 1),
+                (277, 2),
+                (278, SIZE[1]),
+                (338, alpha),
+            ];
+            let tiff = |entries: &[(u16, u32)]| {
+                let data: Vec<u8> = Vec::clone(&data);
+                let bytes = raw_tiff(entries, &[data], false);
+                let stop = Stop::new();
+                let mut source = Source::new(Cursor::new(bytes), &stop);
+                decode(&mut source, Size::Full, &Limits::default(), false)
+            };
+            let decoded = tiff(&entries).unwrap();
+            assert_eq!(decoded.notes, depth(bits as u8));
+            let DynamicImage::ImageRgba8(image) = decoded.image else {
+                panic!("{:?}", decoded.image.color());
+            };
+            for (found, [gray, _, _, alpha]) in image.pixels().zip(pixels()) {
+                assert_eq!(found.0, [gray, gray, gray, alpha]);
+            }
+            // The second number can be something else.
+            let error = tiff(&entries[..7]).err();
+            assert!(
+                matches!(error, Some(Error::NotSupported { .. })),
+                "{error:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_stop_ends_the_rows_of_a_strip() {
+        let bytes = strips(SIZE[1]);
+        let stop = Stop::new();
+        let mut source = Source::new(Cursor::new(bytes), &stop);
+        let limits = Limits::default();
+        let mut decoder = open(&mut source, &limits).unwrap();
+        let part = Part {
+            form: Form::Rgb,
+            limits: &limits,
+            may_have_gaps: false,
+            stop: &stop,
+        };
+        let mut rows = 0;
+        let result = part.each_row(&mut decoder, SIZE, &mut Lost::default(), |_, _, _| {
+            rows += 1;
+            if rows == 5 {
+                stop.stop();
+            }
+        });
+        assert!(matches!(result, Err(Error::Stopped)), "{result:?}");
+        assert_eq!(rows, 5);
     }
 }

@@ -6,7 +6,10 @@ mod common;
 
 use std::process::Command;
 
-use common::{Large, black_and_white_tiff, black_png, decode_with, encode, gray_png, scan, size};
+use common::{
+    Large, black_and_white_tiff, black_png, decode_with, encode, gray_png, long_png,
+    one_strip_tiff, scan, size,
+};
 use uturis_base::Limits;
 use uturis_picture::Request;
 
@@ -103,6 +106,20 @@ fn a_large_picture_stays_within_the_memory_that_the_documentation_names() {
         check(&format!("{name}, full"), &bytes, 0, "usual", full, 90);
         check(name, &bytes, 2048, "usual", (2048, 1536), 90);
     }
+
+    // The longest rows, and the largest strip, that the usual limits allow. The decoder of a PNG keeps
+    // several rows, and the reader of a TIFF one strip.
+    let long = long_png(4_100_000, 40);
+    check("PNG with long rows", &long, 2048, "usual", (2048, 1), 130);
+    let strip = one_strip_tiff(8000, 4190);
+    check(
+        "TIFF with one strip",
+        &strip,
+        2048,
+        "usual",
+        (2048, 1073),
+        160,
+    );
 
     // Large scans in their full size. One pixel needs one byte.
     let page = image::GrayImage::from_fn(10_000, 10_000, |x, y| image::Luma([scan(x, y)]));

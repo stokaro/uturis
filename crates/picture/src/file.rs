@@ -264,6 +264,10 @@ impl<R: Read + Seek> PictureFile<R> {
 
     /// Reads the head of one frame, and no pixels.
     ///
+    /// It can fail for a damaged file whose picture [`PictureFile::decode`] still shows with gaps,
+    /// such as a JPEG with a wrong marker after its size. So an error here does not mean that there
+    /// is nothing to see.
+    ///
     /// # Errors
     ///
     /// [`Error::NoSuchPage`], or what is wrong with the head.
@@ -297,7 +301,10 @@ impl<R: Read + Seek> PictureFile<R> {
             let mut source = self.source(request.frame, stop)?;
             reason = end::reason(&mut source, format, &limits)?;
         }
-        let decoded = decoded.map_err(|error| explain(error, reason))?;
+        let mut decoded = decoded.map_err(|error| explain(error, reason))?;
+        if reason == Gap::Damaged && matches!(format, Format::Jpeg | Format::Png) {
+            decoded.forget_counts();
+        }
         pixels::finish(decoded, reason, request.size, stop)
     }
 
@@ -318,6 +325,14 @@ impl<R: Read + Seek> PictureFile<R> {
         if format == Format::Jpeg {
             drop(source);
             return jpeg::decode(&mut self.input, size, &limits, may_have_gaps, stop);
+        }
+        if format == Format::Png
+            && let Some(index) = later
+        {
+            drop(source);
+            // The decoder needs a chunk after the last one of a frame. A cut file can have none.
+            let file = Overlay::new(&mut self.input, Default::default(), end::PNG_END);
+            return whole::frame(&mut Source::new(file, stop), format, index, size, &limits);
         }
         let source = &mut source;
         if let Some(index) = later {
@@ -381,9 +396,13 @@ fn find_frames(
         }
         Format::Png => match png::animation(source, limits) {
             Ok(Some(animation)) if animation.has_own_still => {
-                (animation.frames.saturating_add(1), false, List::AfterStill)
+                let frames = animation.frames.saturating_add(1);
+                (frames, animation.has_gap, List::AfterStill)
             }
-            Ok(Some(animation)) => (animation.frames.max(1), false, List::Animation),
+            Ok(Some(animation)) => {
+                let frames = animation.frames.max(1);
+                (frames, animation.has_gap, List::Animation)
+            }
             Ok(None) => (1, false, List::One),
             // The error comes again when the picture is asked for.
             Err(Error::Damaged { .. } | Error::EndMissing) => (1, false, List::One),
