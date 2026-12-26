@@ -4,7 +4,7 @@ Issue: [#1](https://github.com/stokaro/uturis/issues/1). Date: 2026-12-26.
 
 The owner decided on this day: the code for viewing gets a repository of its own, it is public and under the MIT License, and it only shows files. Everything else on this page comes from a comparison of the code in [ArcForge](https://github.com/stokaro/arcforge) and [Depaper](https://github.com/stokaro/depaper). Another choice needs a changed record.
 
-Only the workspace and the empty crate `uturis-base` exist. The other crates are planned.
+Only `uturis-base` exists. The other crates are planned.
 
 ## The crates
 
@@ -52,7 +52,9 @@ These numbers are constants in ArcForge today. They become values that the calle
 
 | What | Default |
 | --- | --- |
-| A picture that is decoded whole | 24 megapixels, and 96 MiB of memory |
+| A file that is read as a whole | 64 MiB |
+| A picture that is decoded whole | 24 megapixels, and 96 MiB of memory for its pixels |
+| The longest side of a picture that is decoded whole | 16,384 pixels |
 | Opening a PDF file | 3 seconds |
 | Drawing a page of a PDF file | 15 seconds |
 
