@@ -2,3 +2,6 @@
 .DS_Store
 .claude/worktrees/
 .codex/worktrees/
+
+# It belongs to the repository, even if a personal ignore file hides it.
+!/CLAUDE.md

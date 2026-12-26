@@ -2,7 +2,7 @@
 
 Uturis is a Rust library that opens pictures, documents and formatted texts and draws them, so that a program can show them. It only shows files. It never changes one.
 
-It is at its start: there is no code yet. The code comes from two projects that show files today, each in its own way:
+It is at its start: the workspace and its checks exist, but no crate has a function yet. The code comes from two projects that show files today, each in its own way:
 
 - [ArcForge](https://github.com/stokaro/arcforge), an archive manager. It previews pictures and PDF files out of archives.
 - [Depaper](https://github.com/stokaro/depaper), a document archive. It turns office files, mails and pictures into PDF files, and makes page pictures and thumbnails.
@@ -18,6 +18,12 @@ Both will use the crates of this repository in place of their own copies. Other 
 - Linux, macOS and Windows.
 
 A viewer application is planned for later. It is not a part of the present work, and nothing here depends on a user interface.
+
+## Work on it
+
+- [docs/decisions/structure.md](docs/decisions/structure.md) says which crates are planned, what they do and what they do not do.
+- [AGENTS.md](AGENTS.md) has the rules for people and coding agents. `cargo xtask check` runs all checks.
+- [ORIGINS.md](ORIGINS.md) lists the code that comes from other projects.
 
 ## License
 

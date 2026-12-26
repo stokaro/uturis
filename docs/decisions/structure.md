@@ -1,0 +1,80 @@
+# The crates, their borders, and code from other projects
+
+Issue: [#1](https://github.com/stokaro/uturis/issues/1). Date: 2026-12-26.
+
+The owner decided on this day: the code for viewing gets a repository of its own, it is public and under the MIT License, and it only shows files. Everything else on this page comes from a comparison of the code in [ArcForge](https://github.com/stokaro/arcforge) and [Depaper](https://github.com/stokaro/depaper). Another choice needs a changed record.
+
+Only the workspace and the empty crate `uturis-base` exist. The other crates are planned.
+
+## The crates
+
+| Crate | What it does | Where the code comes from |
+| --- | --- | --- |
+| `uturis-base` | The small types that all others share: stop the work, a time limit, the limits of the caller, the kinds of errors | new, for both programs ([#15](https://github.com/stokaro/uturis/issues/15)) |
+| `uturis-picture` | Reads a picture file and gives pixels: size, direction, frames, a smaller version, a list of what could not be read | ArcForge `crates/ui-egui/src/preview_image*.rs`; Depaper `crates/processing/src/job/picture_file.rs`, `tiff_file.rs`, `svg.rs` |
+| `uturis-pdf` | Opens a PDF file and draws its pages as pixels, with an estimate of the work before it begins | ArcForge `crates/ui-egui/src/preview_pdf/` (hayro); Depaper `crates/processing/src/job/viewer.rs` (PDFium) |
+| `uturis-text` | Shows files that are a text with a structure: HTML without scripts, Markdown, source code, tables, books and similar | ArcForge `crates/core/src/formatted*`, `crates/ui-egui/src/preview_syntax.rs` |
+| `uturis-office` | Reads an office file or a mail, and gives its text, its properties, a PDF and a list of what is missing | Depaper `crates/office` with `odf-pages`, `odf-sheets`, `old-sheets`, `sheet-pdf`, `slide-pdf` and `last-font` |
+
+The four large ones are enough for a viewer: each file becomes a picture, a PDF or a list of text blocks, and a PDF becomes pictures.
+
+## The borders
+
+- **Only viewing, no editing.** No crate changes or saves a file of a user. A PDF that `uturis-office` makes is a new file for showing, and never takes the place of the original. Turning pages, joining files and similar work stays in Depaper.
+- No user interface, no server, no database, no file with settings. No public function has a type of `egui`.
+- A crate gets bytes, a path, or something that can be read at any place (`Read + Seek`). It does not know archives.
+- The caller gives the limits for pixels, memory and time, and can stop the work at any moment. The section [Limits](#limits) has the defaults.
+- Nothing is left out silently. What could not be shown is a value of a type and not only a text, because each program has its own languages.
+- No connection to the network, and no program is started.
+- `unsafe_code = "forbid"` in all crates.
+
+## How the crates work with the programs
+
+**No circle between the repositories.** ArcForge uses these crates, so they cannot use ArcForge. `uturis-office` defines a small interface for packages such as `docx`, and the caller hands over the implementation: ArcForge its core, Depaper `arcforge-sdk`. Writing is needed only for a changed copy that a library reads, and never for the file of the user. See [#7](https://github.com/stokaro/uturis/issues/7).
+
+**Changed copies of libraries.** ArcForge uses changed copies of `hayro-syntax` and `hayro-font`. They are under MIT or Apache-2.0 and keep their notices. `hayro` and `hayro-interpret` need them by name, so copies with other names would mean a copy of the whole family. Both changed copies live in this repository, and each program that uses `uturis-pdf` has the same `[patch.crates-io]` lines with the same commit. `uturis-pdf` uses something that only the changed copies have, so it does not compile without these lines, and nobody loses the limits by accident. The replacements of Depaper for `krilla` and `gridcraft-pdf` follow the same rule, if [#8](https://github.com/stokaro/uturis/issues/8) finds no better way.
+
+**The pages of PDF files begin with hayro.** It draws only the contents of a page: no notes, no form fields, and no text that a program could select. Depaper keeps PDFium until both are compared with the same files ([#9](https://github.com/stokaro/uturis/issues/9)).
+
+**Stop.** The caller has a small value with a flag that threads share, and a time limit. Work on a PDF ends by unwinding, so a program with `panic = "abort"` cannot use `uturis-pdf`.
+
+**No child process in the first version.** ArcForge runs this code in a thread, with the limits inside of it. Depaper has a child process of its own around it.
+
+**What a crate does not know.** ArcForge has a check in its PDF preview for the edition that is built. This check stays there. The crate only says that a file needs a password, as a value.
+
+**Systems.** ArcForge ships for Linux, macOS and Windows, each on x86-64 and ARM64. So all crates build and pass their tests on these six, with Rust 1.100.1 and edition 2024.
+
+**Versions.** Each program names a commit of this repository. `arcforge-core` is on crates.io, and a published crate cannot depend on one that exists only in Git. So the parts that the interface of ArcForge uses come first. Its core can use HTML and Markdown from here only after these crates are on crates.io too, and that needs a yes of the owner.
+
+## Limits
+
+These numbers are constants in ArcForge today. They become values that the caller can set, with the same numbers as defaults:
+
+| What | Default |
+| --- | --- |
+| A picture that is decoded whole | 24 megapixels, and 96 MiB of memory |
+| Opening a PDF file | 3 seconds |
+| Drawing a page of a PDF file | 15 seconds |
+
+Some limits inside of the changed `hayro-syntax` stay constants, because its parser reads them at many places deep inside.
+
+## Still open
+
+- Does a child process with limits become a crate here later ([#10](https://github.com/stokaro/uturis/issues/10))?
+- Do colors become sRGB here or in the program ([#3](https://github.com/stokaro/uturis/issues/3))?
+
+## Rules for code that moves
+
+- **License.** Only code that is under the MIT License today can come here. ArcForge has some crates under PolyForm Strict, and they stay there.
+- **Origins.** [ORIGINS.md](../../ORIGINS.md) lists all code from other projects with its commit. Code of third parties keeps its notice.
+- **Independence.** Depaper must not be a derivative work of paperless-ngx, which is under the GPL-3.0. Code of Depaper comes here, and Depaper uses this repository. So nobody who has read the source of paperless-ngx writes code here, and nothing of it enters this repository in any form.
+- **ArtCraft.** `uturis-office` will need the libraries for office files from ArtCraft. That project takes no changes from people who read GPL source, so nobody who does writes for these libraries. Our patches for them stay here until the owner decides.
+- **Files for tests** are invented. No real document enters this repository.
+
+## How a part moves
+
+1. A part moves together with its tests, in one pull request here.
+2. Then each program replaces its copy, in one pull request there, and all its tests must pass.
+3. Until then the old copy stays. Nobody changes it without a comment in the issue here.
+
+The order: the workspace ([#2](https://github.com/stokaro/uturis/issues/2)), `uturis-base` ([#15](https://github.com/stokaro/uturis/issues/15)), pictures, the pages of PDF files, formatted texts, office files. Office comes last, because open work in Depaper still changes this code: [#374](https://github.com/stokaro/depaper/issues/374), [#386](https://github.com/stokaro/depaper/issues/386) and [#404](https://github.com/stokaro/depaper/pull/404).
