@@ -15,8 +15,8 @@ concurrency:
 env:
   CARGO_INCREMENTAL: "0"
 
-# There is no cache, because there are no dependencies. When it is needed, only
-# main writes it, and pull requests only read it.
+# There is no cache. When it is needed, only main writes it, and pull requests
+# only read it.
 jobs:
   check:
     name: check (${{ matrix.target }})
@@ -53,8 +53,8 @@ jobs:
           cargo new --quiet --vcs none "$RUNNER_TEMP/outside"
           cp rust-toolchain.toml "$RUNNER_TEMP/outside"
           cd "$RUNNER_TEMP/outside"
-          cargo add --git "https://github.com/$GITHUB_REPOSITORY" --rev "$COMMIT" uturis-base
-          echo 'use uturis_base as _; fn main() {}' > src/main.rs
+          cargo add --git "https://github.com/$GITHUB_REPOSITORY" --rev "$COMMIT" uturis-base uturis-picture
+          echo 'use {uturis_base as _, uturis_picture as _}; fn main() {}' > src/main.rs
           cargo run
         env:
           COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}

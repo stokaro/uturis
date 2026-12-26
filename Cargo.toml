@@ -13,3 +13,7 @@ publish = false
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
+
+# The tests decode pictures of 100 megapixels, which takes minutes without this.
+[profile.dev]
+opt-level = 2

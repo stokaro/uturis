@@ -1,0 +1,453 @@
+//! What the crate says about each format, and the pixels it gives.
+
+mod common;
+
+use common::{SMALL, Sample, at, decode, encode, info, is_near, open, picture, pixel, size};
+use image::{DynamicImage, ImageFormat};
+use uturis_base::{Error, Limits, NotShown, Stop};
+use uturis_picture::{Channels, Direction, Format, PictureFile, Profile, Request, Resolution};
+
+#[test]
+fn every_format_gives_its_size_and_its_pixels() {
+    for Sample {
+        format,
+        bytes,
+        tolerance,
+    } in common::samples()
+    {
+        let stop = Stop::new();
+        let limits = Limits::default();
+        let mut file = PictureFile::from_bytes(&bytes, Some(Format::Tga), &limits, &stop).unwrap();
+        assert_eq!((file.format(), file.frames()), (format, 1));
+        let info = file.info(0, &stop).unwrap();
+        assert_eq!((info.format, info.frames), (format, 1));
+        assert_eq!(info.channels, Channels::Rgb, "{format:?}");
+        let picture = file.decode(&Request::full(), &stop).unwrap();
+        assert_eq!((info.width, info.height), size(&picture), "{format:?}");
+        if format == Format::Dds {
+            assert_eq!(size(&picture), (64, 44));
+            assert!(
+                picture
+                    .rgba
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .all(|&pixel| pixel == [255, 0, 0, 255])
+            );
+            continue;
+        }
+        assert_eq!(size(&picture), SMALL, "{format:?}");
+        for y in 0..SMALL.1 {
+            for x in 0..SMALL.0 {
+                let (found, wanted) = (at(&picture, x, y), pixel(x, y));
+                assert!(
+                    is_near(found, wanted, tolerance),
+                    "{format:?} at {x} {y}: {found:?} and not {wanted:?}"
+                );
+            }
+        }
+        let bits = match format {
+            Format::Farbfeld => 16,
+            Format::Exr | Format::Hdr => 32,
+            _ => 8,
+        };
+        assert_eq!(info.bits, bits, "{format:?}");
+        let note = (bits > 8).then_some(NotShown::Depth { bits });
+        assert_eq!(picture.not_shown, Vec::from_iter(note), "{format:?}");
+
+        let small = file.decode(&Request::within(20), &stop).unwrap();
+        assert_eq!(size(&small), (20, 14), "{format:?}");
+        let same = file.decode(&Request::within(SMALL.0), &stop).unwrap();
+        assert!(same == picture, "{format:?}");
+        let smallest = file.decode(&Request::within(0), &stop).unwrap();
+        assert_eq!(size(&smallest), (1, 1), "{format:?}");
+    }
+}
+
+#[test]
+fn dxt1_dds_uses_the_built_in_decoder() {
+    // A 4 × 4 red swatch encoded as DXT1 without mipmaps by ImageMagick.
+    let mut dds =
+        b"DDS \x7c\0\0\0\x07\x10\x08\0\x04\0\0\0\x04\0\0\0\x08\0\0\0\0\0\0\0\x01\0\0\0".to_vec();
+    dds.extend(b"IMAGEMAGICK\0");
+    dds.resize(76, 0);
+    dds.extend(b" \0\0\0\x04\0\0\0DXT1");
+    dds.resize(108, 0);
+    dds.extend(b"\0\x10\0\0");
+    dds.resize(128, 0);
+    dds.extend([0, 0xf8, 0, 0xf8, 0, 0, 0, 0]);
+    for (request, side) in [(Request::within(2048), 4), (Request::within(2), 2)] {
+        let picture = decode(&dds, &request).unwrap();
+        assert_eq!(size(&picture), (side, side));
+        assert_eq!(
+            picture.rgba,
+            [255, 0, 0, 255].repeat((side * side) as usize)
+        );
+    }
+}
+
+#[test]
+fn the_content_decides_the_format_and_only_tga_needs_a_hint() {
+    for sample in common::samples() {
+        let head = &sample.bytes[..sample.bytes.len().min(Format::HEAD)];
+        let is_tga = sample.format == Format::Tga;
+        let found = Format::detect(head, None);
+        assert_eq!(found, (!is_tga).then_some(sample.format));
+        for hint in [Format::Tga, Format::Png, Format::Bmp] {
+            let found = Format::detect(head, Some(hint));
+            let wanted = (!is_tga || hint == Format::Tga).then_some(sample.format);
+            assert_eq!(found, wanted, "{:?} with {hint:?}", sample.format);
+        }
+    }
+    for bytes in [&b""[..], b"\xff", b"ordinary text\n"] {
+        assert!(matches!(open(bytes), Err(Error::UnknownFormat)));
+    }
+    let avif = b"\0\0\0\x20ftypavif\0\0\0\0avifmif1miafMA1B";
+    assert!(matches!(open(avif), Err(Error::NotSupported { .. })));
+
+    assert_eq!(Format::from_extension("TGA"), Some(Format::Tga));
+    assert_eq!(Format::from_extension("jpeg"), Some(Format::Jpeg));
+    assert_eq!(Format::from_extension("dds"), Some(Format::Dds));
+    for other in ["avif", "txt", ""] {
+        assert_eq!(Format::from_extension(other), None);
+    }
+}
+
+#[test]
+fn a_file_of_text_with_the_hint_for_tga_is_an_error_and_no_panic() {
+    let text = b"The quick brown fox jumps over the lazy dog, again and again.\n".repeat(40);
+    let result = decode(&text, &Request::full());
+    assert!(result.is_err(), "{result:?}");
+}
+
+#[test]
+fn transparent_colors_are_not_multiplied() {
+    let image = image::RgbaImage::from_fn(9, 5, |x, _| image::Rgba([200, 100, 50, x as u8 * 30]));
+    let image = DynamicImage::from(image);
+    for format in [
+        ImageFormat::Png,
+        ImageFormat::WebP,
+        ImageFormat::Tiff,
+        ImageFormat::Qoi,
+        ImageFormat::Tga,
+    ] {
+        let picture = decode(&encode(&image, format), &Request::full()).unwrap();
+        let first_row = &picture.rgba.as_chunks::<4>().0[..9];
+        for (x, found) in first_row.iter().enumerate() {
+            assert_eq!(*found, [200, 100, 50, x as u8 * 30], "{format:?}");
+        }
+    }
+}
+
+/// From a place in the upright picture to the one in the stored picture.
+type Place = fn(u32, u32) -> (u32, u32);
+
+#[test]
+fn the_direction_turns_the_picture_upright() {
+    let (width, height) = (32, 16);
+    let places: [Place; 8] = [
+        |x, y| (x, y),
+        |x, y| (31 - x, y),
+        |x, y| (31 - x, 15 - y),
+        |x, y| (x, 15 - y),
+        |x, y| (y, x),
+        |x, y| (y, 31 - x),
+        |x, y| (15 - y, 31 - x),
+        |x, y| (15 - y, x),
+    ];
+    let upright = |x: u32, y: u32| [(x * 8) as u8, (y * 16) as u8, 60, 255];
+    for (number, place) in (1_u16..).zip(places) {
+        let direction = Direction::from_exif(number).unwrap();
+        assert_eq!(direction.exif(), number);
+        let stored = if direction.swaps_sides() {
+            (height, width)
+        } else {
+            (width, height)
+        };
+        let mut image = image::RgbaImage::new(stored.0, stored.1);
+        for y in 0..height {
+            for x in 0..width {
+                let (column, row) = place(x, y);
+                image.put_pixel(column, row, image::Rgba(upright(x, y)));
+            }
+        }
+        let image = DynamicImage::from(image);
+        let exif = common::exif(number, 0);
+        let files = [
+            (common::jpeg_with_exif(&image, &exif), 45),
+            (common::png_with_exif(&image, &exif), 0),
+            (common::webp_with_exif(&image, &exif), 0),
+            (common::tiff(&image, 7, Some(number)), 0),
+        ];
+        for (bytes, tolerance) in files {
+            let info = info(&bytes);
+            assert_eq!(info.direction, direction, "{info:?}");
+            assert_eq!((info.width, info.height), stored, "{info:?}");
+            assert_eq!(info.upright_size(), (width, height), "{info:?}");
+            let picture = decode(&bytes, &Request::full()).unwrap();
+            assert_eq!(size(&picture), (width, height));
+            for y in 0..height {
+                for x in 0..width {
+                    let (found, wanted) = (at(&picture, x, y), upright(x, y));
+                    assert!(
+                        is_near(found, wanted, tolerance),
+                        "{:?} {number} at {x} {y}: {found:?} and not {wanted:?}",
+                        info.format
+                    );
+                }
+            }
+            let small = decode(&bytes, &Request::within(16)).unwrap();
+            assert_eq!(size(&small), (16, 8));
+            // The small picture is upright too: red grows to the right, and green downwards.
+            assert!(at(&small, 1, 1)[0] < 60 && at(&small, 14, 1)[0] > 180);
+            assert!(at(&small, 1, 0)[1] < 60 && at(&small, 1, 7)[1] > 180);
+        }
+    }
+    assert_eq!(Direction::from_exif(0), None);
+    assert_eq!(Direction::from_exif(9), None);
+}
+
+#[test]
+fn the_head_names_the_resolution() {
+    let image = picture(40, 20);
+    let near = |found: Option<Resolution>, x: f32, y: f32| {
+        let found = found.expect("a resolution");
+        assert!(
+            (found.x - x).abs() < 0.1 && (found.y - y).abs() < 0.1,
+            "{found:?}"
+        );
+    };
+    // The encoder writes a JFIF segment with a ratio and no unit.
+    let plain = encode(&DynamicImage::from(image.to_rgb8()), ImageFormat::Jpeg);
+    assert_eq!(info(&plain).resolution, None);
+    let without_jfif = [&plain[..2], &plain[20..]].concat();
+    for (unit, x, y) in [(1, 300.0, 150.0), (2, 762.0, 381.0)] {
+        let jfif = [b"JFIF\0\x01\x02", &[unit, 1, 44, 0, 150, 0, 0][..]].concat();
+        near(
+            info(&common::with_segment(without_jfif.clone(), 0xe0, &jfif)).resolution,
+            x,
+            y,
+        );
+    }
+    let exif = common::exif(6, 240);
+    near(
+        info(&common::jpeg_with_exif(&image, &exif)).resolution,
+        240.0,
+        240.0,
+    );
+    near(
+        info(&common::png_with_exif(&image, &exif)).resolution,
+        240.0,
+        240.0,
+    );
+    near(
+        info(&common::webp_with_exif(&image, &exif)).resolution,
+        240.0,
+        240.0,
+    );
+
+    let mut png = Vec::new();
+    let mut encoder = png::Encoder::new(&mut png, 1, 1);
+    encoder.set_pixel_dims(Some(png::PixelDimensions {
+        xppu: 11811,
+        yppu: 3937,
+        unit: png::Unit::Meter,
+    }));
+    let mut writer = encoder.write_header().unwrap();
+    writer.write_image_data(&[0]).unwrap();
+    writer.finish().unwrap();
+    near(info(&png).resolution, 300.0, 100.0);
+
+    let mut bmp = encode(&DynamicImage::from(image.to_rgb8()), ImageFormat::Bmp);
+    bmp[38..42].copy_from_slice(&11811_i32.to_le_bytes());
+    bmp[42..46].copy_from_slice(&3937_i32.to_le_bytes());
+    near(info(&bmp).resolution, 300.0, 100.0);
+    bmp[38..42].copy_from_slice(&(-1_i32).to_le_bytes());
+    assert_eq!(info(&bmp).resolution, None);
+
+    let tiff = |unit: tiff::tags::ResolutionUnit| {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        let mut encoder = tiff::encoder::TiffEncoder::new(&mut bytes).unwrap();
+        let mut image = encoder
+            .new_image::<tiff::encoder::colortype::Gray8>(2, 1)
+            .unwrap();
+        image.resolution_unit(unit);
+        image.x_resolution(tiff::encoder::Rational { n: 204, d: 1 });
+        image.y_resolution(tiff::encoder::Rational { n: 196, d: 2 });
+        image.write_data(&[0, 255]).unwrap();
+        bytes.into_inner()
+    };
+    near(
+        info(&tiff(tiff::tags::ResolutionUnit::Inch)).resolution,
+        204.0,
+        98.0,
+    );
+    let metric = info(&tiff(tiff::tags::ResolutionUnit::Centimeter));
+    near(metric.resolution, 518.16, 248.92);
+    assert_eq!(metric.upright_resolution(), metric.resolution);
+    assert_eq!(
+        info(&tiff(tiff::tags::ResolutionUnit::None)).resolution,
+        None
+    );
+
+    // A turned picture has the numbers of its stored pixels.
+    let jfif = b"JFIF\0\x01\x02\x01\x01\x2c\0\x96\0\0";
+    let turned = common::with_segment(without_jfif, 0xe1, &[b"Exif\0\0", &exif[..]].concat());
+    let turned = info(&common::with_segment(turned, 0xe0, jfif));
+    near(turned.resolution, 300.0, 150.0);
+    near(turned.upright_resolution(), 150.0, 300.0);
+}
+
+#[test]
+fn the_head_names_the_colors() {
+    let image = picture(12, 7);
+    let rgb = DynamicImage::from(image.to_rgb8());
+    let icc = b"not a real profile, only its bytes".to_vec();
+
+    // A profile of a JPEG can have several parts.
+    let mut jpeg = encode(&rgb, ImageFormat::Jpeg);
+    let (first, second) = icc.split_at(20);
+    for (number, part) in [(2, second), (1, first)] {
+        let content = [b"ICC_PROFILE\0", &[number, 2][..], part].concat();
+        jpeg = common::with_segment(jpeg, 0xe2, &content);
+    }
+    let with_icc = |format| {
+        let mut bytes = Vec::new();
+        match format {
+            Format::Png => {
+                let mut encoder = image::codecs::png::PngEncoder::new(&mut bytes);
+                image::ImageEncoder::set_icc_profile(&mut encoder, icc.clone()).unwrap();
+                rgb.write_with_encoder(encoder).unwrap();
+            }
+            _ => {
+                let mut encoder = image::codecs::webp::WebPEncoder::new_lossless(&mut bytes);
+                image::ImageEncoder::set_icc_profile(&mut encoder, icc.clone()).unwrap();
+                rgb.write_with_encoder(encoder).unwrap();
+            }
+        }
+        bytes
+    };
+    let mut tiff = std::io::Cursor::new(Vec::new());
+    let mut encoder = tiff::encoder::TiffEncoder::new(&mut tiff).unwrap();
+    let mut page = encoder
+        .new_image::<tiff::encoder::colortype::CMYK8>(1, 1)
+        .unwrap();
+    let tag = tiff::tags::Tag::IccProfile;
+    page.encoder().write_tag(tag, &icc[..]).unwrap();
+    page.write_data(&[0, 0, 0, 0]).unwrap();
+    let tiff = tiff.into_inner();
+    for bytes in [
+        &jpeg,
+        &with_icc(Format::Png),
+        &with_icc(Format::WebP),
+        &tiff,
+    ] {
+        let info = info(bytes);
+        assert_eq!(info.profile, Some(Profile::Icc(icc.clone())), "{info:?}");
+        let is_tiff = info.format == Format::Tiff;
+        let channels = if is_tiff {
+            Channels::Cmyk
+        } else {
+            Channels::Rgb
+        };
+        assert_eq!(info.channels, channels, "{info:?}");
+    }
+
+    let mut png = Vec::new();
+    let mut encoder = png::Encoder::new(&mut png, 1, 1);
+    encoder.set_source_srgb(png::SrgbRenderingIntent::Perceptual);
+    let mut writer = encoder.write_header().unwrap();
+    writer.write_image_data(&[0]).unwrap();
+    writer.finish().unwrap();
+    let found = info(&png);
+    assert_eq!(found.profile, Some(Profile::Srgb));
+    assert_eq!(found.channels, Channels::Gray);
+    // The same file with the colors of a screen for HDR.
+    let at = png.windows(4).position(|name| name == b"IDAT").unwrap() - 4;
+    let mut chunk = b"cICP\x09\x10\0\x01".to_vec();
+    chunk.extend(crc(&chunk).to_be_bytes());
+    png.splice(at..at, [0, 0, 0, 4].into_iter().chain(chunk));
+    let coded = Profile::Coded {
+        primaries: 9,
+        transfer: 16,
+    };
+    assert_eq!(info(&png).profile, Some(coded));
+
+    for sample in common::samples() {
+        if matches!(sample.format, Format::Exr | Format::Hdr) {
+            assert_eq!(info(&sample.bytes).profile, Some(Profile::LinearSrgb));
+        }
+    }
+    let debug = format!("{:?}", Profile::Icc(vec![0; 500]));
+    assert_eq!(debug, "Icc(500 bytes)");
+}
+
+/// The checksum of a PNG chunk.
+fn crc(bytes: &[u8]) -> u32 {
+    let mut crc = flate2::Crc::new();
+    crc.update(bytes);
+    crc.sum()
+}
+
+#[test]
+fn more_than_eight_bits_are_cut_and_the_result_says_so() {
+    let image = image::ImageBuffer::from_fn(300, 1, |x, _| image::Luma([x as u16 * 218]));
+    let image = DynamicImage::ImageLuma16(image);
+    for format in [ImageFormat::Png, ImageFormat::Tiff, ImageFormat::Pnm] {
+        let bytes = encode(&image, format);
+        assert_eq!(info(&bytes).bits, 16);
+        assert_eq!(info(&bytes).channels, Channels::Gray);
+        let picture = decode(&bytes, &Request::full()).unwrap();
+        assert_eq!(picture.not_shown, [NotShown::Depth { bits: 16 }]);
+        for x in 0..300 {
+            let value = (f64::from(x * 218) / 257.0).round() as u8;
+            assert_eq!(at(&picture, x, 0), [value, value, value, 255]);
+        }
+    }
+}
+
+#[test]
+fn a_kind_of_tiff_that_nobody_reads_here_has_a_head_and_no_picture() {
+    let image = picture(12, 7);
+    let tiff = common::tiff(&image, 7, None);
+    // The number for the kind of the colors, and the one for the compression.
+    let changed = |tag: u16, value: u16| {
+        let entry = [&tag.to_le_bytes()[..], &[4, 0, 1, 0, 0, 0]].concat();
+        let at = tiff.windows(8).position(|part| part == entry).unwrap() + 8;
+        let mut tiff = tiff.clone();
+        tiff[at..at + 2].copy_from_slice(&value.to_le_bytes());
+        tiff
+    };
+    for (bytes, channels) in [
+        (changed(262, 8), Channels::Other),
+        (changed(259, 34661), Channels::Rgb),
+    ] {
+        assert_eq!(info(&bytes).channels, channels);
+        assert_eq!((info(&bytes).width, info(&bytes).height), (12, 7));
+        let error = decode(&bytes, &Request::full()).err();
+        assert!(
+            matches!(error, Some(Error::NotSupported { .. })),
+            "{error:?}"
+        );
+    }
+}
+
+#[test]
+fn a_big_tiff_is_a_tiff() {
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    let mut encoder = tiff::encoder::TiffEncoder::new_big(&mut bytes).unwrap();
+    for gray in [10, 20, 30] {
+        encoder
+            .write_image::<tiff::encoder::colortype::Gray8>(3, 2, &[gray; 6])
+            .unwrap();
+    }
+    let bytes = bytes.into_inner();
+    assert_eq!(&bytes[..4], b"II+\0");
+    let mut file = open(&bytes).unwrap();
+    assert_eq!((file.format(), file.frames()), (Format::Tiff, 3));
+    for (frame, gray) in [(2, 30), (0, 10), (1, 20)] {
+        let request = Request::full().of_frame(frame);
+        let picture = file.decode(&request, &Stop::new()).unwrap();
+        assert_eq!(at(&picture, 2, 1), [gray, gray, gray, 255]);
+    }
+}

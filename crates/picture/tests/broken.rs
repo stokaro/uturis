@@ -1,0 +1,376 @@
+//! Files that are cut or damaged, and sources that fail.
+
+mod common;
+
+use std::io::{self, Cursor, Read, Seek, SeekFrom};
+
+use common::{Large, SMALL, at, decode, encode, open, picture, samples, size};
+use image::{DynamicImage, ImageFormat};
+use uturis_base::{Error, Gap, Instead, Limits, NotShown, Stop};
+use uturis_picture::{Format, Picture, PictureFile, Request};
+
+fn rows(picture: &Picture) -> Option<(Option<u32>, Gap)> {
+    picture.not_shown.iter().find_map(|part| match part {
+        NotShown::Rows { missing, why, .. } => Some((*missing, *why)),
+        _ => None,
+    })
+}
+
+/// These formats have a sign at their end, or say how large the file is. A cut file of another one
+/// looks like a file with a wrong number in its head.
+fn knows_its_end(format: Format) -> bool {
+    use Format::{Bmp, Dds, Gif, Jpeg, Png, Qoi, Tiff, WebP};
+    matches!(format, Bmp | Dds | Gif | Jpeg | Png | Qoi | Tiff | WebP)
+}
+
+#[test]
+fn a_file_that_is_cut_in_the_middle_is_an_error_in_each_format() {
+    for sample in samples() {
+        let (format, bytes) = (sample.format, sample.bytes);
+        for part in [30, 50, 80] {
+            let cut = &bytes[..bytes.len() * part / 100];
+            match decode(cut, &Request::full()) {
+                Err(Error::EndMissing) if knows_its_end(format) => {}
+                Err(Error::Damaged { .. }) if !knows_its_end(format) => {}
+                other => panic!("{format:?} at {part}%: {other:?}"),
+            }
+        }
+    }
+}
+
+#[test]
+fn a_file_that_is_cut_anywhere_makes_no_panic() {
+    for sample in samples() {
+        let bytes = sample.bytes;
+        for length in 0..bytes.len() {
+            // The head byte by byte, and then with larger steps.
+            if length > 700 && !length.is_multiple_of(97) {
+                continue;
+            }
+            let cut = &bytes[..length];
+            for request in [Request::full(), Request::within(20).with_gaps()] {
+                let _ = decode(cut, &request);
+            }
+            if let Ok(mut file) = open(cut) {
+                let _ = file.info(0, &Stop::new());
+            }
+        }
+    }
+}
+
+#[test]
+fn a_complete_file_with_one_wrong_byte_is_never_called_cut() {
+    // A wrong size in the head must not make this test slow.
+    let mut limits = Limits::default();
+    limits.pixels = 100_000;
+    limits.decoder_bytes = 1 << 20;
+    let (mut errors, mut gaps) = (0, 0);
+    for sample in samples() {
+        let (format, mut bytes) = (sample.format, sample.bytes);
+        let length = bytes.len();
+        for place in 0..length {
+            // All of the head and of the end, and some places between them.
+            if place > 400 && place + 40 < length && !place.is_multiple_of(97) {
+                continue;
+            }
+            let right = bytes[place];
+            for wrong in [0, 0xff, right ^ 1, right.wrapping_add(9)] {
+                if wrong == right {
+                    continue;
+                }
+                bytes[place] = wrong;
+                let what = || format!("{format:?}: {wrong} at {place} of {length}");
+                let stop = Stop::new();
+                let file = PictureFile::from_bytes(&bytes, Some(Format::Tga), &limits, &stop);
+                let mut file = match file {
+                    Ok(file) => file,
+                    Err(error) => {
+                        assert!(!matches!(error, Error::EndMissing), "{}", what());
+                        continue;
+                    }
+                };
+                assert_ne!(file.frames_gap(), Some(Gap::EndMissing), "{}", what());
+                let info = file.info(0, &stop);
+                assert!(!matches!(info, Err(Error::EndMissing)), "{}", what());
+                for request in [Request::within(20), Request::within(20).with_gaps()] {
+                    match file.decode(&request, &stop) {
+                        Ok(picture) => {
+                            let why = rows(&picture).map(|(_, why)| why);
+                            assert_ne!(why, Some(Gap::EndMissing), "{}", what());
+                            gaps += usize::from(why.is_some());
+                        }
+                        Err(error) => {
+                            assert!(!matches!(error, Error::EndMissing), "{}", what());
+                            errors += 1;
+                        }
+                    }
+                }
+            }
+            bytes[place] = right;
+        }
+    }
+    assert!(errors > 1000 && gaps > 300, "{errors} {gaps}");
+}
+
+#[test]
+fn a_damaged_file_of_each_format_gives_a_picture_or_an_error_and_no_panic() {
+    let mut random = 1_u32;
+    let mut next = |below: usize| {
+        random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (random >> 8) as usize % below
+    };
+    let (mut pictures, mut errors) = (0, 0);
+    for sample in samples() {
+        for round in 0..300 {
+            let mut bytes = sample.bytes.clone();
+            // The head has the numbers that a decoder believes.
+            let reach = if round % 2 == 0 {
+                bytes.len().min(300)
+            } else {
+                bytes.len()
+            };
+            for _ in 0..1 + round % 5 {
+                let place = next(reach);
+                bytes[place] = [0, 0xff, 0x7f, 0x80, next(256) as u8][next(5)];
+            }
+            for request in [Request::within(20), Request::within(20).with_gaps()] {
+                match decode(&bytes, &request) {
+                    Ok(picture) => {
+                        assert!(picture.width.max(picture.height) <= 20);
+                        pictures += 1;
+                    }
+                    Err(Error::Read(error)) => panic!("{:?}: {error}", sample.format),
+                    Err(_) => errors += 1,
+                }
+            }
+        }
+    }
+    assert!(pictures > 100 && errors > 100, "{pictures} {errors}");
+}
+
+#[test]
+fn a_cut_picture_shows_its_first_rows_if_the_caller_wants_them() {
+    let image = DynamicImage::from(picture(SMALL.0, 640).to_rgb8());
+    let files = [
+        (Format::Jpeg, encode(&image, ImageFormat::Jpeg)),
+        (Format::Png, encode(&image, ImageFormat::Png)),
+        (Format::Tiff, common::tiff(&image, 4, None)),
+    ];
+    for (format, bytes) in files {
+        let cut = &bytes[..bytes.len() * 2 / 3];
+        let strict = decode(cut, &Request::full()).err();
+        assert!(matches!(strict, Some(Error::EndMissing)), "{format:?}");
+
+        let whole = decode(&bytes, &Request::full()).unwrap();
+        assert_eq!(whole.not_shown, []);
+        let part = decode(cut, &Request::full().with_gaps()).unwrap();
+        assert_eq!(size(&part), size(&whole));
+        let Some((Some(missing), Gap::EndMissing)) = rows(&part) else {
+            panic!("{format:?}: {:?}", part.not_shown);
+        };
+        assert!((150..280).contains(&missing), "{format:?}: {missing}");
+        for y in 0..640 - missing {
+            for x in [0, 30, 60] {
+                assert_eq!(at(&part, x, y), at(&whole, x, y), "{format:?} {x} {y}");
+            }
+        }
+        let is_gray = part.not_shown.iter().any(|note| {
+            matches!(
+                note,
+                NotShown::Rows {
+                    instead: Instead::Gray,
+                    ..
+                }
+            )
+        });
+        assert_eq!(is_gray, format == Format::Jpeg);
+        let empty = if is_gray {
+            [128, 128, 128, 255]
+        } else {
+            [0; 4]
+        };
+        assert_eq!(at(&part, 30, 639), empty, "{format:?}");
+
+        let small = decode(cut, &Request::within(160).with_gaps()).unwrap();
+        assert_eq!(size(&small), (15, 160), "{format:?}");
+        assert_eq!(rows(&small), Some((Some(missing), Gap::EndMissing)));
+    }
+}
+
+#[test]
+fn a_large_cut_jpeg_is_shown_too() {
+    // It is over the limit for a picture that is decoded whole.
+    let large = Large {
+        width: 17_000,
+        height: 1600,
+    };
+    let bytes = large.jpeg();
+    let cut = &bytes[..bytes.len() / 2];
+    let request = Request::within(1700);
+    assert!(matches!(decode(cut, &request), Err(Error::EndMissing)));
+    let picture = decode(cut, &request.with_gaps()).unwrap();
+    assert_eq!(size(&picture), (1700, 160));
+    assert_eq!(rows(&picture), Some((None, Gap::EndMissing)));
+    assert!(at(&picture, 100, 20)[0] > 200);
+    assert_eq!(at(&picture, 100, 150), [128, 128, 128, 255]);
+}
+
+#[test]
+fn a_jpeg_without_its_last_marker_misses_no_row() {
+    let bytes = encode(
+        &DynamicImage::from(picture(61, 90).to_rgb8()),
+        ImageFormat::Jpeg,
+    );
+    let cut = &bytes[..bytes.len() - 2];
+    let error = decode(cut, &Request::full()).err();
+    assert!(matches!(error, Some(Error::EndMissing)), "{error:?}");
+    let picture = decode(cut, &Request::full().with_gaps()).unwrap();
+    assert_eq!(rows(&picture), Some((Some(0), Gap::EndMissing)));
+    assert!(picture.rgba == decode(&bytes, &Request::full()).unwrap().rgba);
+}
+
+#[test]
+fn damage_is_not_called_a_missing_end() {
+    let image = DynamicImage::from(picture(SMALL.0, 640).to_rgb8());
+    for format in [ImageFormat::Jpeg, ImageFormat::Png] {
+        let mut bytes = encode(&image, format);
+        let middle = bytes.len() / 2;
+        for byte in &mut bytes[middle..middle + 40] {
+            *byte ^= 0x5a;
+        }
+        let error = decode(&bytes, &Request::full()).err();
+        assert!(
+            matches!(error, Some(Error::Damaged { .. })),
+            "{format:?}: {error:?}"
+        );
+        let picture = decode(&bytes, &Request::full().with_gaps()).unwrap();
+        let Some((Some(missing), Gap::Damaged)) = rows(&picture) else {
+            panic!("{format:?}: {:?}", picture.not_shown);
+        };
+        assert!((1..640).contains(&missing), "{format:?}: {missing}");
+        let whole = decode(&encode(&image, format), &Request::full()).unwrap();
+        for y in 0..640 - missing {
+            assert_eq!(at(&picture, 30, y), at(&whole, 30, y), "{format:?} {y}");
+        }
+    }
+}
+
+#[test]
+fn kinds_of_jpeg_that_no_decoder_here_reads_are_not_called_damaged() {
+    let bytes = encode(
+        &DynamicImage::from(picture(16, 16).to_rgb8()),
+        ImageFormat::Jpeg,
+    );
+    let head = [0xff, 0xc0, 0, 17, 8];
+    let place = bytes.windows(5).position(|part| part == head).unwrap();
+    let changed = |offset: usize, value: u8| {
+        let mut bytes = bytes.clone();
+        bytes[place + offset] = value;
+        bytes
+    };
+    for (what, bytes) in [
+        ("12 bits", changed(4, 12)),
+        ("several sizes", changed(1, 0xc5)),
+        ("arithmetic coding", changed(1, 0xc9)),
+        // The height, which then has to come after the pixels.
+        ("height", changed(6, 0)),
+    ] {
+        let error = decode(&bytes, &Request::full().with_gaps()).err();
+        assert!(
+            matches!(error, Some(Error::NotSupported { .. })),
+            "{what}: {error:?}"
+        );
+    }
+}
+
+/// Fails at the first read or seek that touches a byte behind `good`.
+struct Failing {
+    bytes: Cursor<Vec<u8>>,
+    good: u64,
+    failures: u32,
+}
+
+#[derive(Debug, PartialEq)]
+struct ArchiveChanged(u32);
+
+impl std::fmt::Display for ArchiveChanged {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "the archive changed")
+    }
+}
+
+impl std::error::Error for ArchiveChanged {}
+
+impl Read for Failing {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        if self.bytes.position() >= self.good {
+            self.failures += 1;
+            return Err(io::Error::other(ArchiveChanged(self.failures)));
+        }
+        let most = (self.good - self.bytes.position()) as usize;
+        let count = bytes.len().min(most);
+        self.bytes.read(&mut bytes[..count])
+    }
+}
+
+impl Seek for Failing {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        self.bytes.seek(to)
+    }
+}
+
+#[test]
+fn a_failed_read_comes_back_unchanged_from_every_reader() {
+    for sample in samples() {
+        for part in [0, 1, 2] {
+            let length = sample.bytes.len() as u64;
+            let mut input = Failing {
+                bytes: Cursor::new(sample.bytes.clone()),
+                good: length * part / 3,
+                failures: 0,
+            };
+            let stop = Stop::new();
+            let result =
+                PictureFile::open(&mut input, Some(Format::Tga), &Limits::default(), &stop)
+                    .and_then(|mut file| file.decode(&Request::within(20).with_gaps(), &stop));
+            let Err(Error::Read(error)) = result else {
+                panic!("{:?} {part}: {result:?}", sample.format);
+            };
+            // It is the first one, and nothing was read after it.
+            let error = error.into_inner().unwrap().downcast::<ArchiveChanged>();
+            assert_eq!(*error.unwrap(), ArchiveChanged(1), "{:?}", sample.format);
+            assert_eq!(input.failures, 1, "{:?}", sample.format);
+        }
+    }
+}
+
+#[test]
+fn a_read_that_was_interrupted_is_tried_again() {
+    struct Interrupted<'a>(Cursor<&'a [u8]>, bool);
+    impl Read for Interrupted<'_> {
+        fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+            self.1 = !self.1;
+            if self.1 {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            // A source can also give less than it was asked for.
+            let count = bytes.len().min(7);
+            self.0.read(&mut bytes[..count])
+        }
+    }
+    impl Seek for Interrupted<'_> {
+        fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+            self.0.seek(to)
+        }
+    }
+    for sample in samples() {
+        let stop = Stop::new();
+        let input = Interrupted(Cursor::new(&sample.bytes), false);
+        let hint = Some(Format::Tga);
+        let mut file = PictureFile::open(input, hint, &Limits::default(), &stop).unwrap();
+        let picture = file.decode(&Request::full(), &stop).unwrap();
+        let wanted = decode(&sample.bytes, &Request::full()).unwrap();
+        assert!(picture == wanted, "{:?}", sample.format);
+        file.into_inner().0.rewind().unwrap();
+    }
+}

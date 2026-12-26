@@ -1,0 +1,327 @@
+use png::{ColorType, Decoder, DecodingError, Limits as PngLimits};
+use uturis_base::{Error, Instead, LimitKind, Limits, NotShown, Result, Source};
+
+use crate::info::{Channels, Direction, Info, Profile, Resolution};
+use crate::pixels::{Decoded, check_result, depth, gap, limit};
+use crate::reduce::{Canvas, rgba};
+use crate::{Format, Size, exif};
+
+/// The first column and row of each Adam7 pass, and the distance to the next ones.
+const ADAM7: [[u32; 4]; 7] = [
+    [0, 0, 8, 8],
+    [4, 0, 8, 8],
+    [0, 4, 4, 8],
+    [2, 0, 4, 4],
+    [0, 2, 2, 4],
+    [1, 0, 2, 2],
+    [0, 1, 1, 2],
+];
+const WHOLE: [[u32; 4]; 1] = [[0, 0, 1, 1]];
+
+/// What a PNG says about its animation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Animation {
+    pub frames: u32,
+    /// The picture that comes first is one for programs without animations, and no frame.
+    pub has_own_still: bool,
+}
+
+pub(crate) fn animation(source: &mut Source<'_>, limits: &Limits) -> Result<Option<Animation>> {
+    let head = head(source, limits).map(|reader| {
+        let info = reader.info();
+        info.animation_control().map(|control| Animation {
+            frames: control.num_frames,
+            has_own_still: info.frame_control().is_none(),
+        })
+    });
+    source.settle(head)
+}
+
+pub(crate) fn info(source: &mut Source<'_>, frames: u32, limits: &Limits) -> Result<Info> {
+    let info = head(source, limits).map(|reader| {
+        let info = reader.info();
+        let exif = info.exif_metadata.as_deref();
+        let own = info.pixel_dims.and_then(|size| match size.unit {
+            png::Unit::Meter => {
+                Resolution::new(size.xppu as f32, size.yppu as f32, Resolution::PER_METER)
+            }
+            png::Unit::Unspecified => None,
+        });
+        let profile = if let Some(code) = info.coding_independent_code_points {
+            Some(Profile::Coded {
+                primaries: code.color_primaries,
+                transfer: code.transfer_function,
+            })
+        } else if let Some(icc) = &info.icc_profile {
+            Some(Profile::Icc(icc.to_vec()))
+        } else {
+            info.srgb.map(|_| Profile::Srgb)
+        };
+        let is_gray = matches!(
+            info.color_type,
+            ColorType::Grayscale | ColorType::GrayscaleAlpha
+        );
+        Info {
+            format: Format::Png,
+            width: info.width,
+            height: info.height,
+            frames,
+            direction: Direction::from_chunk(exif),
+            resolution: own.or_else(|| exif::resolution(exif?)),
+            channels: if is_gray {
+                Channels::Gray
+            } else {
+                Channels::Rgb
+            },
+            bits: match info.color_type {
+                ColorType::Indexed => 8,
+                _ => info.bit_depth as u8,
+            },
+            profile,
+        }
+    });
+    source.settle(info)
+}
+
+fn head<'a, 'b>(
+    source: &'a mut Source<'b>,
+    limits: &Limits,
+) -> Result<png::Reader<&'a mut Source<'b>>> {
+    let mut decoder = Decoder::new_with_limits(source.restart(), png_limits(limits));
+    decoder.set_ignore_text_chunk(true);
+    decoder
+        .read_info()
+        .map_err(|error| png_error(error, limits))
+}
+
+fn png_limits(limits: &Limits) -> PngLimits {
+    PngLimits {
+        bytes: usize::try_from(limits.decoder_bytes).unwrap_or(usize::MAX),
+    }
+}
+
+/// What the rows gave until the end or an error.
+#[derive(Default)]
+struct Rows {
+    canvas: Option<Canvas>,
+    done: u32,
+    height: u32,
+    direction: Direction,
+    bits: u8,
+    interlaced: bool,
+}
+
+/// Reads the first picture row by row, for a picture that is too large for the memory or that has a
+/// gap.
+pub(crate) fn rows(
+    source: &mut Source<'_>,
+    size: Size,
+    limits: &Limits,
+    may_have_gaps: bool,
+) -> Result<Decoded> {
+    let mut rows = Rows::default();
+    let result = rows.read(source, size, limits);
+    let result = source.settle(result);
+    let mut not_shown = depth(rows.bits);
+    if let Err(error) = result {
+        // The first passes of an interlaced picture have pixels from all of its parts, with holes
+        // between them.
+        let has_rows = rows.done > 0 && !rows.interlaced;
+        let why = gap(error, may_have_gaps && has_rows)?;
+        let missing = Some(rows.height - rows.done);
+        not_shown.push(NotShown::Rows {
+            missing,
+            why,
+            instead: Instead::Transparent,
+        });
+    }
+    let canvas = rows.canvas.ok_or(Error::EndMissing)?;
+    Ok(Decoded {
+        image: canvas.finish()?,
+        direction: rows.direction,
+        not_shown,
+    })
+}
+
+impl Rows {
+    fn read(&mut self, source: &mut Source<'_>, size: Size, limits: &Limits) -> Result<()> {
+        let stop = source.stop();
+        let problem = |error| png_error(error, limits);
+        let mut decoder = Decoder::new_with_limits(source.restart(), png_limits(limits));
+        decoder.set_transformations(png::Transformations::normalize_to_color8());
+        decoder.set_ignore_text_chunk(true);
+        decoder.set_ignore_iccp_chunk(true);
+        let mut reader = decoder.read_info().map_err(problem)?;
+        let (width, height) = reader.info().size();
+        check_result([width, height], size, limits)?;
+        self.height = height;
+        self.direction = Direction::from_chunk(reader.info().exif_metadata.as_deref());
+        self.bits = reader.info().bit_depth as u8;
+        self.interlaced = reader.info().interlaced;
+        let channels = reader.output_color_type().0.samples();
+        let line = reader.output_line_size(width).unwrap_or(usize::MAX) as u64;
+        if line > limits.decoder_bytes {
+            return Err(limit(LimitKind::DecoderBytes, limits.decoder_bytes, line));
+        }
+        let canvas = self
+            .canvas
+            .insert(Canvas::new([width, height], size.side(), limits, stop)?);
+        let passes: &[[u32; 4]] = if self.interlaced { &ADAM7 } else { &WHOLE };
+        for &[x, y, across, down] in passes {
+            // A pass without a column has no rows either.
+            if x >= width {
+                continue;
+            }
+            for y in (y..height).step_by(down as usize) {
+                stop.check()?;
+                let row = reader
+                    .next_row()
+                    .map_err(problem)?
+                    .ok_or_else(|| Error::damaged("a row of the PNG is missing"))?;
+                canvas.add([x, y], across, rgba(row.data(), channels));
+                self.done += 1;
+            }
+        }
+        // The checksum after the last row counts too.
+        if reader.next_row().map_err(problem)?.is_some() {
+            return Err(Error::damaged("the PNG has more rows than it says"));
+        }
+        Ok(())
+    }
+}
+
+fn png_error(error: DecodingError, limits: &Limits) -> Error {
+    match error {
+        DecodingError::LimitsExceeded => Error::Limit {
+            kind: LimitKind::DecoderBytes,
+            most: limits.decoder_bytes,
+            needed: None,
+        },
+        error => Error::damaged(error.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+
+    use uturis_base::Stop;
+
+    use super::*;
+    use crate::samples::{SIZE, pixel, result};
+
+    fn encoded(interlaced: bool, sixteen: bool) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let mut info = png::Info::with_size(SIZE[0], SIZE[1]);
+        info.color_type = png::ColorType::Rgba;
+        info.bit_depth = if sixteen {
+            png::BitDepth::Sixteen
+        } else {
+            png::BitDepth::Eight
+        };
+        info.interlaced = interlaced;
+        let mut writer = png::Encoder::with_info(&mut bytes, info)
+            .unwrap()
+            .write_header()
+            .unwrap();
+        let passes: &[[u32; 4]] = if interlaced { &ADAM7 } else { &WHOLE };
+        let mut raw = Vec::new();
+        for &[x, y, across, down] in passes {
+            for y in (y..SIZE[1]).step_by(down as usize) {
+                // The encoder takes an interlaced image's rows with their filter bytes already in
+                // place.
+                raw.push(0);
+                for x in (x..SIZE[0]).step_by(across as usize) {
+                    for sample in pixel(x, y) {
+                        raw.push(sample);
+                        if sixteen {
+                            raw.push(0x55);
+                        }
+                    }
+                }
+            }
+        }
+        let mut stream = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+        std::io::Write::write_all(&mut stream, &raw).unwrap();
+        writer
+            .write_chunk(png::chunk::IDAT, &stream.finish().unwrap())
+            .unwrap();
+        writer.finish().unwrap();
+        bytes
+    }
+
+    fn reduced(bytes: &[u8], side: u32, may_have_gaps: bool, stop: &Stop) -> Result<Decoded> {
+        let mut input = Cursor::new(bytes);
+        let mut source = Source::new(&mut input, stop);
+        rows(
+            &mut source,
+            Size::Within(side),
+            &Limits::default(),
+            may_have_gaps,
+        )
+    }
+
+    #[test]
+    fn a_png_is_the_average_of_its_blocks_in_every_layout() {
+        for side in [7, 20, 61, 2048] {
+            for (interlaced, sixteen) in
+                [(false, false), (true, false), (false, true), (true, true)]
+            {
+                let bytes = encoded(interlaced, sixteen);
+                let decoded = reduced(&bytes, side, false, &Stop::new()).unwrap();
+                let layout = format!("side {side}, interlaced {interlaced}, 16 bits {sixteen}");
+                assert_eq!(decoded.image.into_rgba8(), result(side, false), "{layout}");
+                let note = sixteen.then_some(NotShown::Depth { bits: 16 });
+                assert_eq!(decoded.not_shown.first(), note.as_ref(), "{layout}");
+            }
+        }
+    }
+
+    #[test]
+    fn cut_short_or_canceled_data_is_an_error() {
+        let bytes = encoded(false, false);
+        let half = &bytes[..bytes.len() / 2];
+        let error = |bytes, stop: &Stop| reduced(bytes, 20, false, stop).err();
+        assert!(matches!(
+            error(half, &Stop::new()),
+            Some(Error::Damaged { .. })
+        ));
+        let stop = Stop::new();
+        stop.stop();
+        assert!(matches!(error(&bytes, &stop), Some(Error::Stopped)));
+    }
+
+    #[test]
+    fn the_rows_before_the_cut_are_shown_if_the_caller_wants_them() {
+        let bytes = encoded(false, false);
+        for (part, side) in [(0.5, 2048), (0.8, 2048), (0.6, 20)] {
+            let cut = &bytes[..(bytes.len() as f32 * part) as usize];
+            let decoded = reduced(cut, side, true, &Stop::new()).unwrap();
+            let [
+                NotShown::Rows {
+                    missing: Some(missing),
+                    instead: Instead::Transparent,
+                    ..
+                },
+            ] = decoded.not_shown[..]
+            else {
+                panic!("{:?}", decoded.not_shown);
+            };
+            assert!((1..SIZE[1]).contains(&missing), "{missing}");
+            let (image, full) = (decoded.image.into_rgba8(), result(side, false));
+            assert_eq!(image.dimensions(), full.dimensions());
+            let done = (SIZE[1] - missing) * image.height() / SIZE[1];
+            for (x, y, found) in image.enumerate_pixels() {
+                if y < done {
+                    assert_eq!(found, full.get_pixel(x, y), "{x} {y}");
+                } else if y > done {
+                    assert_eq!(found.0, [0; 4], "{x} {y}");
+                }
+            }
+        }
+        // The passes of an interlaced picture leave holes.
+        let interlaced = encoded(true, false);
+        let error = reduced(&interlaced[..interlaced.len() / 2], 20, true, &Stop::new());
+        assert!(matches!(error.err(), Some(Error::Damaged { .. })));
+    }
+}

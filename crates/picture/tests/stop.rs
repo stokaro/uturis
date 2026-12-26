@@ -1,0 +1,99 @@
+//! How long the work goes on after a stop.
+
+mod common;
+
+use std::time::{Duration, Instant};
+
+use common::Large;
+use uturis_base::{Error, Limits, Stop};
+use uturis_picture::{PictureFile, Request};
+
+/// Starts the work, stops it from another thread after `wait`, and gives the time until it ends.
+/// There is none if the picture was ready before.
+fn time_to_stop(
+    bytes: &[u8],
+    request: &Request,
+    limits: &Limits,
+    wait: Duration,
+) -> Option<Duration> {
+    let stop = Stop::new();
+    std::thread::scope(|scope| {
+        let other = scope.spawn(|| {
+            std::thread::sleep(wait);
+            stop.stop();
+            Instant::now()
+        });
+        let result = PictureFile::from_bytes(bytes, None, limits, &stop)
+            .and_then(|mut file| file.decode(request, &stop));
+        let ended = Instant::now();
+        let stopped = other.join().unwrap();
+        match result {
+            Ok(_) => None,
+            Err(Error::Stopped) => Some(ended.saturating_duration_since(stopped)),
+            Err(error) => panic!("{error}"),
+        }
+    })
+}
+
+#[test]
+fn a_large_picture_stops_within_100_ms() {
+    let large = Large {
+        width: 10_000,
+        height: 10_000,
+    };
+    // Limits that let the picture through in its full size.
+    let mut wide = Limits::default();
+    wide.pixels = 100_000_000;
+    wide.decoder_bytes = 1 << 30;
+    let files = [
+        ("JPEG", large.jpeg()),
+        ("PNG", large.png()),
+        ("TIFF", large.tiff()),
+    ];
+    for (name, bytes) in files {
+        for (request, limits) in [
+            (Request::within(2048), Limits::default()),
+            (Request::full(), wide),
+        ] {
+            let mut stops = 0;
+            for wait in [5, 40, 120, 250].map(Duration::from_millis) {
+                // Other programs can take the processor away, so the best of some tries counts.
+                let tries = (0..5).filter_map(|_| time_to_stop(&bytes, &request, &limits, wait));
+                if let Some(best) = tries.min() {
+                    assert!(best < Duration::from_millis(100), "{name}: {best:?}");
+                    stops += 1;
+                }
+            }
+            assert!(stops >= 2, "{name} was ready before the stops");
+        }
+    }
+}
+
+#[test]
+fn the_deadline_ends_the_work_and_has_its_own_error() {
+    let large = Large {
+        width: 10_000,
+        height: 10_000,
+    };
+    let bytes = large.png();
+    let stop = Stop::new().with_time_limit(Duration::from_millis(20));
+    let result = PictureFile::from_bytes(&bytes, None, &Limits::default(), &stop)
+        .and_then(|mut file| file.decode(&Request::within(2048), &stop));
+    assert!(matches!(result, Err(Error::OutOfTime)), "{result:?}");
+}
+
+#[test]
+fn nothing_is_read_after_a_stop() {
+    let bytes = common::encode(&common::picture(20, 20), image::ImageFormat::Png);
+    let limits = Limits::default();
+    let mut file = common::open(&bytes).unwrap();
+    let stop = Stop::new();
+    stop.stop();
+    let request = Request::within(8);
+    assert!(matches!(file.decode(&request, &stop), Err(Error::Stopped)));
+    assert!(matches!(file.info(0, &stop), Err(Error::Stopped)));
+    let opened = PictureFile::from_bytes(&bytes, None, &limits, &stop);
+    assert!(matches!(opened, Err(Error::Stopped)));
+    // The file itself can be used again.
+    assert!(file.decode(&request, &Stop::new()).is_ok());
+}

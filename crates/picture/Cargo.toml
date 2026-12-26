@@ -1,0 +1,29 @@
+[package]
+name = "uturis-picture"
+description = "Reads picture files and gives their pixels"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+uturis-base = { path = "../base" }
+# It counts the frames of a GIF without decoding them. The version is the one of `image`.
+gif = { version = "0.14.2", default-features = false, features = ["std"] }
+image = { version = "0.25.10", default-features = false, features = [
+    "bmp", "dds", "exr", "ff", "gif", "hdr", "ico", "jpeg", "png", "pnm", "qoi", "tga", "tiff", "webp",
+] }
+# It counts the frames of a WebP. The version is the one of `image`.
+image-webp = "0.2.4"
+# These three read a large picture in parts.
+png = "0.18.1"
+tiff = { version = "0.11.3", default-features = false }
+zune-jpeg = { version = "0.5.19", features = ["scaled"] }
+
+[dev-dependencies]
+flate2 = "1"
