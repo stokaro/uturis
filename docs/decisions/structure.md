@@ -48,15 +48,18 @@ The four large ones are enough for a viewer: each file becomes a picture, a PDF 
 
 ## Limits
 
-These numbers are constants in ArcForge today. They become values that the caller can set, with the same numbers as defaults:
+These numbers are constants in ArcForge today, and that of the pages is one in Depaper. They become values that the caller can set, with the same numbers as defaults:
 
 | What | Default |
 | --- | --- |
 | A file that is read as a whole | 64 MiB |
 | A picture that is decoded whole | 24 megapixels, and 96 MiB of memory for its pixels |
-| The longest side of a picture that is decoded whole | 16,384 pixels |
+| The longest side of a result | 16,384 pixels |
+| Frames or pages of a file | 10,000 |
 | Opening a PDF file | 3 seconds |
 | Drawing a page of a PDF file | 15 seconds |
+
+The pixels and their bytes limit the picture in the file, and the longest side limits the result. A plan with 20,000 × 3,000 pixels can be too large to be decoded whole, and still be shown with 2,000 pixels.
 
 Some limits inside of the changed `hayro-syntax` stay constants, because its parser reads them at many places deep inside.
 

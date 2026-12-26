@@ -2,10 +2,12 @@ use std::fmt;
 
 /// Something that the file has, and that a result does not show. A result carries a list of these.
 ///
-/// The texts are for logs, as those of [`Error`](crate::Error). Later crates add kinds of their own
-/// here.
+/// It has only what pictures and the pages of PDF files share. The texts are for logs, as those of
+/// [`Error`](crate::Error).
+///
+/// A program names all kinds in its `match`, without `_`. A new kind then does not compile there,
+/// so it cannot reach a program that says nothing about it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum NotShown {
     /// Rows of a picture could not be read.
     Rows {
@@ -13,14 +15,15 @@ pub enum NotShown {
         /// made smaller. With 0, only something after the last row is wrong.
         missing: Option<u32>,
         why: Gap,
+        /// What the result has at their place.
+        instead: Instead,
     },
     /// The colors have this many bits for each channel, and the result has 8.
     Depth { bits: u8 },
 }
 
-/// Why a part is missing.
+/// Why a part is missing. A `match` names both kinds, for the same reason as with [`NotShown`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum Gap {
     /// The file ends too early.
     EndMissing,
@@ -28,26 +31,49 @@ pub enum Gap {
     Damaged,
 }
 
+/// What a result has at the place of a row that could not be read. A `match` names all kinds, for
+/// the same reason as with [`NotShown`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Instead {
+    /// The same pixels as in the row above.
+    RowAbove,
+    White,
+    Black,
+    /// The color that a JPEG decoder gives for a part without data. A progressive JPEG can also
+    /// show the place with fewer details.
+    Gray,
+    Transparent,
+}
+
 impl fmt::Display for NotShown {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Rows { missing, why } => {
-                match missing {
-                    Some(0) => formatter.write_str("no row is missing")?,
-                    Some(1) => formatter.write_str("1 row is missing")?,
-                    Some(rows) => write!(formatter, "{rows} rows are missing")?,
-                    None => formatter.write_str("a part of the picture is missing")?,
-                }
-                let link = if *missing == Some(0) {
-                    "but"
-                } else {
-                    "because"
-                };
+            Self::Rows {
+                missing,
+                why,
+                instead,
+            } => {
                 let why = match why {
                     Gap::EndMissing => "the file ends too early",
                     Gap::Damaged => "the file is damaged",
                 };
-                write!(formatter, ", {link} {why}")
+                match missing {
+                    Some(0) => return write!(formatter, "no row is missing, but {why}"),
+                    Some(1) => formatter.write_str("1 row is missing")?,
+                    Some(rows) => write!(formatter, "{rows} rows are missing")?,
+                    None => formatter.write_str("a part of the picture can be missing")?,
+                }
+                let instead = match instead {
+                    Instead::RowAbove => "the row above",
+                    Instead::White => "white",
+                    Instead::Black => "black",
+                    Instead::Gray => "gray",
+                    Instead::Transparent => "nothing",
+                };
+                write!(
+                    formatter,
+                    ", because {why}, and the result shows {instead} there"
+                )
             }
             Self::Depth { bits } => write!(
                 formatter,
