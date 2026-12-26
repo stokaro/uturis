@@ -150,19 +150,16 @@ pub(crate) fn finish(decoded: Decoded, reason: Gap, size: Size, stop: &Stop) -> 
     stop.check()?;
     let image = upright(image, direction, size.side(), stop)?;
     let notes = notes.into_iter().map(|note| note.with_reason(reason));
-    Ok(Picture {
-        width: image.width(),
-        height: image.height(),
-        pixels: match image {
-            DynamicImage::ImageLuma8(image) => Pixels::Gray(image.into_raw()),
-            DynamicImage::ImageRgb8(image) => Pixels::Rgb(image.into_raw()),
-            DynamicImage::ImageRgba8(image) => Pixels::Rgba(image.into_raw()),
-            image @ DynamicImage::ImageLuma16(_) => Pixels::Gray(image.into_luma8().into_raw()),
-            image if !image.color().has_alpha() => Pixels::Rgb(image.into_rgb8().into_raw()),
-            image => Pixels::Rgba(image.into_rgba8().into_raw()),
-        },
-        not_shown: notes.collect(),
-    })
+    let (width, height) = (image.width(), image.height());
+    let pixels = match image {
+        DynamicImage::ImageLuma8(image) => Pixels::Gray(image.into_raw()),
+        DynamicImage::ImageRgb8(image) => Pixels::Rgb(image.into_raw()),
+        DynamicImage::ImageRgba8(image) => Pixels::Rgba(image.into_raw()),
+        image @ DynamicImage::ImageLuma16(_) => Pixels::Gray(image.into_luma8().into_raw()),
+        image if !image.color().has_alpha() => Pixels::Rgb(image.into_rgb8().into_raw()),
+        image => Pixels::Rgba(image.into_rgba8().into_raw()),
+    };
+    Ok(Picture::new(width, height, pixels).with_not_shown(notes.collect()))
 }
 
 /// How many bytes of a large picture are written before the next look for a stop.

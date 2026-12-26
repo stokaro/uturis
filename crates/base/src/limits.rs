@@ -96,6 +96,14 @@ pub enum LimitKind {
     LongestSide,
     /// [`Limits::frames`]
     Frames,
+    /// The memory for the work on a document or a page, beside the pixels. It has no number in
+    /// [`Limits`]. The crate that does the work has it as a constant, and its documentation names it.
+    WorkBytes,
+    /// The time for work that nothing can interrupt, as a crate estimates it before it begins. It is
+    /// a constant too. The time for work that can be stopped is in [`Stop`](crate::Stop).
+    WorkTime,
+    /// The objects that a document is made of. This is a constant too.
+    Objects,
 }
 
 impl fmt::Display for LimitKind {
@@ -106,6 +114,9 @@ impl fmt::Display for LimitKind {
             Self::DecoderBytes => "bytes for decoding",
             Self::LongestSide => "pixels on the longest side",
             Self::Frames => "frames",
+            Self::WorkBytes => "bytes for the work on it",
+            Self::WorkTime => "milliseconds of work that nothing can stop",
+            Self::Objects => "objects",
         })
     }
 }
