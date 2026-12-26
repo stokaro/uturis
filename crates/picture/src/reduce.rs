@@ -254,6 +254,16 @@ mod tests {
         }
     }
 
+    /// The averages of four million pixels take time after the last row too.
+    #[test]
+    fn a_stop_ends_the_averages() {
+        let stop = Stop::new();
+        let mut canvas = Canvas::<1>::new([40, 40], 20, &Limits::default(), &stop).unwrap();
+        canvas.add([0, 0], 1, [[10]; 40].into_iter());
+        stop.stop();
+        assert!(matches!(canvas.finish(&stop), Err(Error::Stopped)));
+    }
+
     #[test]
     fn every_row_counts_once() {
         for (source, size) in [(1, 1), (43, 7), (61, 61), (4096, 2048), (12_345, 678)] {
