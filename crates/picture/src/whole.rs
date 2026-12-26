@@ -12,6 +12,7 @@ use uturis_base::{Error, LimitKind, Limits, Result, Source, Stop};
 
 use crate::info::{Channels, Direction, Info, Profile, Resolution};
 use crate::pixels::{Decoded, allow_gap, check_result, check_whole, data_error, depth, filled};
+use crate::reduce::Alpha;
 use crate::{Format, Size, exif};
 
 pub(crate) fn info(
@@ -97,12 +98,18 @@ pub(crate) fn decode(
 
 fn read(source: &mut Source<'_>, format: Format, size: Size, limits: &Limits) -> Result<Decoded> {
     let stop = source.stop();
-    draw(open(source, format, limits)?, format, size, limits, stop)
+    let alpha = match format {
+        Format::Exr => Alpha::Multiplied,
+        _ => Alpha::Straight,
+    };
+    let decoder = open(source, format, limits)?;
+    draw(decoder, format, alpha, size, limits, stop)
 }
 
 /// Decodes a page of a TIFF that has a form for this crate. The caller settles the result.
 pub(crate) fn decode_tiff(
     page: impl Read + Seek,
+    alpha: Alpha,
     size: Size,
     limits: &Limits,
     stop: &Stop,
@@ -112,12 +119,13 @@ pub(crate) fn decode_tiff(
     decoder
         .set_limits(image_limits(limits, 1))
         .map_err(problem)?;
-    draw(decoder, Format::Tiff, size, limits, stop)
+    draw(decoder, Format::Tiff, alpha, size, limits, stop)
 }
 
 fn draw(
     mut decoder: impl ImageDecoder,
     format: Format,
+    alpha: Alpha,
     size: Size,
     limits: &Limits,
     stop: &Stop,
@@ -132,6 +140,7 @@ fn draw(
     if channel_bits(color) > 8 {
         return Ok(Decoded {
             image: DynamicImage::from_decoder(decoder).map_err(problem)?,
+            alpha,
             direction,
             notes,
         });
@@ -147,6 +156,7 @@ fn draw(
     };
     Ok(Decoded {
         image: image.ok_or_else(|| Error::damaged("its size is not possible"))?,
+        alpha,
         direction,
         notes,
     })
@@ -240,6 +250,7 @@ fn read_frame(
     let frame = frames.next().ok_or_else(missing)?.map_err(problem)?;
     Ok(Decoded {
         image: DynamicImage::ImageRgba8(frame.into_buffer()),
+        alpha: Alpha::Straight,
         direction,
         notes: Vec::new(),
     })

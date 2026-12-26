@@ -8,6 +8,7 @@ use zune_jpeg::{ImageInfo, JpegDecoder, JpegScale, errors::DecodeErrors};
 use crate::info::{Channels, Direction, Info, JpegInfo, Profile, Resolution};
 use crate::overlay::{Input, Overlay};
 use crate::pixels::{Decoded, Note, allow_gap, check_result, check_whole, filled, limit};
+use crate::reduce::Alpha;
 use crate::{Format, Size, exif};
 
 const WORK_OVERHEAD: u64 = 8 * 1024 * 1024;
@@ -212,6 +213,7 @@ fn decode_rows(
     };
     Ok(Decoded {
         image: image.ok_or_else(|| Error::damaged("the size of the JPEG is not possible"))?,
+        alpha: Alpha::Straight,
         direction,
         notes: Vec::new(),
     })

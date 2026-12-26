@@ -106,18 +106,27 @@
 //!
 //! # Smaller pictures
 //!
-//! Each pixel of a smaller picture is the average of the pixels at its place. With alpha, a color
-//! counts as much as its alpha. So red stripes on a transparent ground become half transparent and
-//! stay red, and the edge of a logo does not get darker. A place where all pixels are transparent is
-//! 0 in all four numbers, and the colors behind them cannot be seen. This does not change a picture
-//! that keeps its size: its pixels are those of the file.
+//! Each pixel of a smaller picture is the average of the pixels at its place. They are put together
+//! before the picture is turned, and the half goes up. With alpha, a color counts as much as its
+//! alpha. So red stripes on a transparent ground become half transparent and stay red, and the edge
+//! of a logo does not get darker. A place where all pixels are transparent is 0 in all four numbers,
+//! and the colors behind them cannot be seen. This does not change a picture that keeps its size: its
+//! pixels are those of the file.
 //!
-//! A picture with alpha has the same averages whether it is decoded whole or made smaller while it
-//! is read. With 16 bits, or with more than 258 pixels at a place, they can differ by 1. One case is
-//! less exact: a TIFF with alpha of 16 bits that is within the limits, while the exact sums need too
-//! much memory. With the usual limits, that is a result of more than 6 megapixels, or a strip near
-//! the limit that stores each color alone. Its numbers are rounded to 8 bits first, so colors that
-//! are almost transparent have a wrong weight.
+//! The limits decide whether a PNG or a TIFF is decoded whole first, or made smaller while it is
+//! read. The result does not show which one it was. Without alpha, it is the same in both ways, and
+//! numbers of 16 bits are rounded to 8 before the average for that. With alpha, the two results can
+//! differ by 1 with 16 bits, or with more than 258 pixels at a place, or if the file has its colors
+//! multiplied with alpha.
+//!
+//! Two cases are less exact:
+//!
+//! - A TIFF with alpha of 16 bits that is within the limits, while the exact sums need too much
+//!   memory. With the usual limits, that is a result of more than 6 megapixels, or a strip near the
+//!   limit that stores each color alone. Its numbers are rounded to 8 bits first, so colors that are
+//!   almost transparent have a wrong weight.
+//! - A JPEG that is too large to be decoded whole. Its decoder makes it smaller by itself, in steps
+//!   of an eighth and not with averages. Only the rest of the way has the averages.
 //!
 //! # Colors
 //!
@@ -128,10 +137,14 @@
 //! The profile fits the pixels of [`Picture`], also those of a gray file. It does not fit the
 //! result of [`Pixels::into_rgba`] for a gray file, and never the one of a CMYK file.
 //!
-//! Three things happen to the values on the way:
+//! Four things happen to the values on the way:
 //!
 //! - More than 8 bits are rounded to 8, and [`NotShown::Depth`] says so. Floating point values below
 //!   0 and above 1 become 0 and 1, so bright parts of an HDR picture become white.
+//! - Colors that are multiplied with alpha in the file are divided by it. Every OpenEXR has such
+//!   colors, and a TIFF that says so with the number 1 in `ExtraSamples`. A pixel with an alpha of 0
+//!   has the color 0. A color above its alpha becomes 1. In floating point it is bright light, so for
+//!   a smaller picture it counts as it is, and only the average is cut to 1.
 //! - CMYK becomes RGB with a simple formula, see [`Channels::Cmyk`] and [`JpegInfo`].
 //! - Palettes become RGB, and black and white becomes gray.
 //!

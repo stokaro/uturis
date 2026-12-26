@@ -3,8 +3,8 @@
 //!
 //! With alpha, a color counts as much as its alpha: the result is the sum of the colors, each times
 //! its alpha, divided by the sum of alpha. So the color behind a transparent pixel is never seen.
-//! [`shrink`] does this for a picture in memory, and [`Canvas`] for one that comes in parts. Both
-//! add with the same functions.
+//! [`shrink`] and [`shrink_alpha`] do this for a picture in memory, and [`Canvas`] for one that comes
+//! in parts. They put the same pixels together, and round the averages in the same way.
 
 use std::marker::PhantomData;
 use std::ops::{AddAssign, Mul};
@@ -17,13 +17,42 @@ use crate::pixels::{filled, limit, rounded, small_size};
 /// A wider image would need a large table of columns alone.
 const MAX_WIDTH: u64 = 16 * 1024 * 1024;
 
+/// How the colors of a picture with alpha are stored.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Alpha {
+    /// As they are, also behind a transparent pixel.
+    Straight,
+    /// Each one is multiplied with its alpha already.
+    ///
+    /// Then a color is its number divided by alpha, and it is 0 if alpha is 0. In whole numbers, a
+    /// number above alpha has no sense, and counts like alpha. In floating point, it is a light
+    /// that is brighter than 1. It counts as it is, like the bright lights of a picture without
+    /// alpha, and only the average or the pixel itself is cut to 1.
+    Multiplied,
+}
+
 /// A number in a pixel of a file.
 pub(crate) trait Channel: Copy + Into<f32> {
+    /// The number that stands for 1.
+    const MOST: f32;
+
+    /// For the sums of a picture without alpha. None of them can overflow.
+    type Sum: Copy + Default + AddAssign;
+
     /// The number of a result, with 8 bits.
     fn byte(self) -> u8;
 
+    /// The number of a result for a color that is multiplied with alpha. It is divided by alpha.
+    fn divided(self, alpha: Self) -> u8;
+
     /// An average in the range of these numbers, rounded to the nearest number of a result.
     fn average(average: f64) -> u8;
+
+    /// The number for a sum of `count` pixels without alpha. The half goes up.
+    fn mean(sum: Self::Sum, count: u64) -> u8;
+
+    /// The number for a sum of pixels without alpha.
+    fn part(self) -> Self::Sum;
 
     /// How much a color with this alpha counts.
     fn weight(self) -> f32 {
@@ -34,37 +63,94 @@ pub(crate) trait Channel: Copy + Into<f32> {
     fn color(self) -> f32 {
         self.into()
     }
+
+    /// The number of a color that is multiplied with alpha. Times [`Channel::MOST`], it is the
+    /// color times its weight.
+    fn product(self, alpha: Self) -> f32;
 }
 
-impl Channel for u8 {
-    fn byte(self) -> u8 {
-        self
-    }
+/// Numbers of 16 bits are rounded before they are added. The readers that make a picture smaller
+/// themselves do it too, because they need less memory then.
+macro_rules! whole_number {
+    ($kind:ty, $byte:expr, $average:expr) => {
+        impl Channel for $kind {
+            const MOST: f32 = <$kind>::MAX as f32;
 
-    fn average(average: f64) -> u8 {
-        (average + 0.5) as u8
-    }
+            type Sum = u64;
+
+            fn byte(self) -> u8 {
+                $byte(self)
+            }
+
+            fn divided(self, alpha: Self) -> u8 {
+                match alpha {
+                    0 => 0,
+                    <$kind>::MAX => self.byte(),
+                    alpha => {
+                        let alpha = u32::from(alpha);
+                        ((u32::from(self) * 255 + alpha / 2) / alpha).min(255) as u8
+                    }
+                }
+            }
+
+            fn average(average: f64) -> u8 {
+                $average(average)
+            }
+
+            fn mean(sum: u64, count: u64) -> u8 {
+                nearest(sum, count)
+            }
+
+            fn part(self) -> u64 {
+                self.byte().into()
+            }
+
+            fn product(self, alpha: Self) -> f32 {
+                self.min(alpha).into()
+            }
+        }
+    };
 }
 
-impl Channel for u16 {
-    fn byte(self) -> u8 {
-        rounded(self)
-    }
+whole_number!(u8, |byte| byte, |average: f64| (average + 0.5) as u8);
+whole_number!(u16, rounded, |average: f64| (average / 257.0 + 0.5) as u8);
 
-    fn average(average: f64) -> u8 {
-        (average / 257.0 + 0.5) as u8
-    }
+/// `sum` divided by `count`. The half goes up.
+fn nearest(sum: u64, count: u64) -> u8 {
+    ((sum * 2 + count) / (count * 2)) as u8
 }
 
 /// From 0 to 1. What is not a number is 1, as in the crate `image`.
 impl Channel for f32 {
+    const MOST: f32 = 1.0;
+
+    type Sum = f64;
+
     fn byte(self) -> u8 {
         Self::average(self.into())
+    }
+
+    fn divided(self, alpha: Self) -> u8 {
+        let weight = alpha.weight();
+        if weight > 0.0 {
+            // Without an end if alpha is very small, and then it is 1.
+            (self.product(alpha) / weight).byte()
+        } else {
+            0
+        }
     }
 
     fn average(average: f64) -> u8 {
         let average = if average < 1.0 { average.max(0.0) } else { 1.0 };
         (average * 255.0 + 0.5) as u8
+    }
+
+    fn mean(sum: f64, count: u64) -> u8 {
+        Self::average(sum / count as f64)
+    }
+
+    fn part(self) -> f64 {
+        self.color().into()
     }
 
     fn weight(self) -> f32 {
@@ -77,6 +163,17 @@ impl Channel for f32 {
             1.0
         } else {
             self.clamp(Self::MIN, Self::MAX)
+        }
+    }
+
+    /// An alpha above 1 has the weight of 1, so its color has to be smaller too.
+    fn product(self, alpha: Self) -> f32 {
+        if alpha > 1.0 {
+            self.color() / alpha
+        } else if alpha <= 0.0 {
+            0.0
+        } else {
+            self.color()
         }
     }
 }
@@ -99,9 +196,20 @@ const MOST_SHORT: u64 = 4096;
 /// The sums of red, green and blue, each times alpha, and of alpha.
 type Weighted<F> = [F; 4];
 
-fn add_weighted<F: Number, S: Channel>(sum: &mut Weighted<F>, [red, green, blue, alpha]: [S; 4]) {
+/// `IS_MULTIPLIED` is for [`Alpha::Multiplied`]. It is known before the loop, because a look at it
+/// for each pixel takes time.
+fn add_weighted<const IS_MULTIPLIED: bool, F: Number, S: Channel>(
+    sum: &mut Weighted<F>,
+    [red, green, blue, alpha]: [S; 4],
+) {
     let weight = F::from(alpha.weight());
-    let [red, green, blue] = [red, green, blue].map(|color| F::from(color.color()) * weight);
+    let [red, green, blue] = [red, green, blue].map(|color| {
+        if IS_MULTIPLIED {
+            F::from(color.product(alpha)) * F::from(S::MOST)
+        } else {
+            F::from(color.color()) * weight
+        }
+    });
     for (sum, value) in sum.iter_mut().zip([red, green, blue, weight]) {
         *sum += value;
     }
@@ -117,32 +225,70 @@ fn weighted_average<F: Number, S: Channel>(sum: &Weighted<F>, count: u64) -> [u8
     [red, green, blue, S::average(alpha / count as f64)]
 }
 
-/// Makes a picture with alpha smaller that is in memory. `row` gives the pixels of one row.
-pub(crate) fn shrink<S: Channel, R: Iterator<Item = [S; 4]>>(
+/// A pixel in the size of the file, whose colors are multiplied with its last number.
+pub(crate) fn divided<S: Channel, const N: usize>(pixel: [S; N]) -> [u8; N] {
+    let alpha = pixel[N - 1];
+    let mut bytes = pixel.map(|color| color.divided(alpha));
+    bytes[N - 1] = alpha.byte();
+    bytes
+}
+
+/// Makes a picture without alpha smaller that is in memory. `row` gives the pixels of one row.
+pub(crate) fn shrink<const N: usize, S: Channel, R: Iterator<Item = [S; N]>>(
     source: [u32; 2],
     side: u32,
     stop: &Stop,
     row: impl Fn(u32) -> R,
 ) -> Result<DynamicImage> {
-    let (width, height) = small_size(source, side);
-    if most_samples(source, [width, height]) <= MOST_SHORT {
-        shrink_with::<f32, S, R>(source, [width, height], stop, row)
-    } else {
-        shrink_with::<f64, S, R>(source, [width, height], stop, row)
-    }
+    let add = |sums: &mut [S::Sum; N], pixel: [S; N]| {
+        for (sum, number) in sums.iter_mut().zip(pixel) {
+            *sum += number.part();
+        }
+    };
+    let average = |sums: &[S::Sum; N], count| sums.map(|sum| S::mean(sum, count));
+    let zero = [S::Sum::default(); N];
+    shrink_with(source, side, stop, row, zero, add, average)
 }
 
-fn shrink_with<F: Number, S: Channel, R: Iterator<Item = [S; 4]>>(
+/// Makes a picture with alpha smaller that is in memory. `row` gives the pixels of one row.
+pub(crate) fn shrink_alpha<S: Channel, R: Iterator<Item = [S; 4]>>(
     source: [u32; 2],
-    size: [u32; 2],
+    side: u32,
+    alpha: Alpha,
     stop: &Stop,
     row: impl Fn(u32) -> R,
 ) -> Result<DynamicImage> {
-    let columns = samples(source[0], size[0]);
-    let mut bytes = Vec::with_capacity(size[0] as usize * size[1] as usize * 4);
-    let mut sums = vec![Weighted::<F>::default(); size[0] as usize];
+    macro_rules! shrink {
+        ($number:ty, $is_multiplied:literal) => {{
+            let add = add_weighted::<$is_multiplied, $number, S>;
+            let average = weighted_average::<$number, S>;
+            shrink_with(source, side, stop, row, [0.0; 4], add, average)
+        }};
+    }
+    let is_short = most_samples(source, small_size(source, side).into()) <= MOST_SHORT;
+    match (is_short, alpha) {
+        (true, Alpha::Straight) => shrink!(f32, false),
+        (true, Alpha::Multiplied) => shrink!(f32, true),
+        (false, Alpha::Straight) => shrink!(f64, false),
+        (false, Alpha::Multiplied) => shrink!(f64, true),
+    }
+}
+
+fn shrink_with<T: Copy, S, const N: usize, R: Iterator<Item = [S; N]>>(
+    source: [u32; 2],
+    side: u32,
+    stop: &Stop,
+    row: impl Fn(u32) -> R,
+    zero: T,
+    add: impl Fn(&mut T, [S; N]),
+    average: impl Fn(&T, u64) -> [u8; N],
+) -> Result<DynamicImage> {
+    let (width, height) = small_size(source, side);
+    let columns = samples(source[0], width);
+    let mut bytes = Vec::with_capacity(width as usize * height as usize * N);
+    let mut sums = vec![zero; width as usize];
     let mut next = 0;
-    for rows in samples(source[1], size[1]) {
+    for rows in samples(source[1], height) {
         for y in next..next + rows {
             // Not for each row, because a picture can be one pixel wide and have millions of them.
             if y.is_multiple_of(64) {
@@ -151,18 +297,26 @@ fn shrink_with<F: Number, S: Channel, R: Iterator<Item = [S; 4]>>(
             let mut pixels = row(y);
             for (sum, &columns) in sums.iter_mut().zip(&columns) {
                 for pixel in pixels.by_ref().take(columns as usize) {
-                    add_weighted(sum, pixel);
+                    add(sum, pixel);
                 }
             }
         }
         next += rows;
         for (sum, &columns) in sums.iter_mut().zip(&columns) {
-            let count = u64::from(columns) * u64::from(rows);
-            bytes.extend(weighted_average::<F, S>(sum, count));
-            *sum = Weighted::default();
+            bytes.extend(average(sum, u64::from(columns) * u64::from(rows)));
+            *sum = zero;
         }
     }
-    let image = RgbaImage::from_raw(size[0], size[1], bytes).map(DynamicImage::ImageRgba8);
+    image_of::<N>([width, height], bytes)
+}
+
+/// A picture with `N` bytes for a pixel.
+fn image_of<const N: usize>([width, height]: [u32; 2], bytes: Vec<u8>) -> Result<DynamicImage> {
+    let image = match N {
+        1 => GrayImage::from_raw(width, height, bytes).map(DynamicImage::ImageLuma8),
+        3 => RgbImage::from_raw(width, height, bytes).map(DynamicImage::ImageRgb8),
+        _ => RgbaImage::from_raw(width, height, bytes).map(DynamicImage::ImageRgba8),
+    };
     image.ok_or_else(|| Error::damaged("its size is not possible"))
 }
 
@@ -176,6 +330,7 @@ pub(crate) struct Canvas<const N: usize, S> {
     store: Store<N>,
     /// The result column of each source column, for a smaller result.
     columns: Vec<u16>,
+    alpha: Alpha,
     sample: PhantomData<S>,
 }
 
@@ -240,6 +395,7 @@ impl<const N: usize, S: Channel> Canvas<N, S> {
                 size: source,
                 store: Store::Same(filled(empty, bytes, limits, stop)?),
                 columns: Vec::new(),
+                alpha: Alpha::Straight,
                 sample: PhantomData,
             });
         }
@@ -268,8 +424,14 @@ impl<const N: usize, S: Channel> Canvas<N, S> {
             size,
             store: store.ok_or_else(no_memory)?,
             columns,
+            alpha: Alpha::Straight,
             sample: PhantomData,
         })
+    }
+
+    /// The same for pixels with this kind of alpha. The last number of a pixel has to be alpha.
+    pub fn with_alpha(self, alpha: Alpha) -> Self {
+        Self { alpha, ..self }
     }
 
     /// Adds `pixels` of the source row `y`, the first at column `x` and each next one `step`
@@ -281,8 +443,10 @@ impl<const N: usize, S: Channel> Canvas<N, S> {
             let (places, _) = bytes.as_chunks_mut::<N>();
             let row = places.chunks_exact_mut(width).nth(y as usize);
             let row = row.and_then(|row| row.get_mut(x..)).unwrap_or_default();
-            for (place, pixel) in row.iter_mut().step_by(step).zip(pixels) {
-                *place = pixel.map(S::byte);
+            let places = row.iter_mut().step_by(step).zip(pixels);
+            match self.alpha {
+                Alpha::Straight => places.for_each(|(place, pixel)| *place = pixel.map(S::byte)),
+                Alpha::Multiplied => places.for_each(|(place, pixel)| *place = divided(pixel)),
             }
             return;
         }
@@ -302,13 +466,12 @@ impl<const N: usize, S: Channel> Canvas<N, S> {
                     }
                 }
             }
-            Store::Weighted(sums) => add_row(sums.get_mut(row), pixels),
-            Store::LongWeighted(sums) => add_row(sums.get_mut(row), pixels),
+            Store::Weighted(sums) => add_row(sums.get_mut(row), pixels, self.alpha),
+            Store::LongWeighted(sums) => add_row(sums.get_mut(row), pixels, self.alpha),
         }
     }
 
     pub fn finish(self, stop: &Stop) -> Result<DynamicImage> {
-        let [width, height] = self.size;
         let bytes = match self.store {
             Store::Same(bytes) => bytes,
             Store::Distances(sums) => averages(self.source, self.size, &sums, stop, distance)?,
@@ -327,12 +490,7 @@ impl<const N: usize, S: Channel> Canvas<N, S> {
                 weighted_average::<_, S>,
             )?,
         };
-        let image = match N {
-            1 => GrayImage::from_raw(width, height, bytes).map(DynamicImage::ImageLuma8),
-            3 => RgbImage::from_raw(width, height, bytes).map(DynamicImage::ImageRgb8),
-            _ => RgbaImage::from_raw(width, height, bytes).map(DynamicImage::ImageRgba8),
-        };
-        image.ok_or_else(|| Error::damaged("its size is not possible"))
+        image_of::<N>(self.size, bytes)
     }
 }
 
@@ -341,10 +499,22 @@ impl<const N: usize, S: Channel> Canvas<N, S> {
 fn add_row<'c, F: Number, S: Channel, const N: usize>(
     sums: Option<&mut [Weighted<F>]>,
     pixels: impl Iterator<Item = (&'c u16, [S; N])>,
+    alpha: Alpha,
 ) {
     let Some(sums) = sums else {
         return;
     };
+    match alpha {
+        Alpha::Straight => add_pixels(sums, pixels, add_weighted::<false, F, S>),
+        Alpha::Multiplied => add_pixels(sums, pixels, add_weighted::<true, F, S>),
+    }
+}
+
+fn add_pixels<'c, F: Number, S: Channel, const N: usize>(
+    sums: &mut [Weighted<F>],
+    pixels: impl Iterator<Item = (&'c u16, [S; N])>,
+    add: impl Fn(&mut Weighted<F>, [S; 4]),
+) {
     // Pixels beside each other mostly have the same place. Their sum goes back when the place
     // changes, which takes half the time.
     let mut place = 0;
@@ -357,7 +527,7 @@ fn add_row<'c, F: Number, S: Channel, const N: usize>(
             sum = sums[place];
         }
         if let Some(pixel) = pixel.first_chunk() {
-            add_weighted(&mut sum, *pixel);
+            add(&mut sum, *pixel);
         }
     }
     sums[place] = sum;
@@ -383,10 +553,9 @@ fn averages<T, const N: usize>(
     Ok(bytes)
 }
 
-/// The color of one result pixel without alpha, out of the distances of `count` pixels to white. The
-/// half goes up.
+/// The color of one result pixel without alpha, out of the distances of `count` pixels to white.
 fn distance<const N: usize>(sum: &[u32; N], count: u64) -> [u8; N] {
-    sum.map(|sum| 255 - ((u64::from(sum) + count.div_ceil(2) - 1) / count) as u8)
+    sum.map(|sum| nearest(count * 255 - u64::from(sum), count))
 }
 
 /// `None` if the system has less memory than the caller allows.
@@ -557,7 +726,8 @@ mod tests {
                 width * 64 > 4096
             );
             let reduced = canvas.finish(&stop).unwrap();
-            let whole = shrink([width, 64], 1, &stop, |_| (0..width).map(pixel)).unwrap();
+            let row = |_| (0..width).map(pixel);
+            let whole = shrink_alpha([width, 64], 1, Alpha::Straight, &stop, row).unwrap();
             assert_eq!(reduced, whole);
             let (left, right) = (f64::from(width / 2), f64::from(width - width / 2));
             let (alpha, count) = (left * 255.0 + right, left + right);

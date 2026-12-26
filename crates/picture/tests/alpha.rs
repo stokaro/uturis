@@ -2,10 +2,13 @@
 
 mod common;
 
-use common::{decode_with, encode, noise, open, png_with_exif, rgba, size};
+use common::{
+    decode_with, encode, in_parts, noise, open, png_with_exif, raw_tiff, rgba, size, small_size,
+    sums, turned,
+};
 use image::{DynamicImage, GrayAlphaImage, ImageBuffer, ImageFormat, LumaA, Rgba, RgbaImage};
 use uturis_base::{Limits, Stop};
-use uturis_picture::{Direction, Request};
+use uturis_picture::Request;
 
 const SIZE: [u32; 2] = [61, 43];
 
@@ -33,48 +36,47 @@ fn deep_pixel(x: u32, y: u32) -> [u16; 4] {
     [red | low[0], green | low[1], blue | low[2], alpha]
 }
 
-/// The rounded size of a smaller picture.
-fn small_size([width, height]: [u32; 2], side: u32) -> [u32; 2] {
-    let longest = f64::from(width.max(height));
-    [width, height].map(|length| {
-        let length = f64::from(length) * f64::from(side) / longest;
-        (length.round() as u32).max(1)
-    })
+/// `sum` divided by `count`, as a number of 8 bits and rounded to the nearest one. `most` is the
+/// highest number of the file.
+fn rounded(sum: u128, count: u128, most: u128) -> u8 {
+    ((sum * 510 + count * most) / (count * most * 2)) as u8
 }
 
-/// The averages of the pixels at each place, in whole numbers and rounded to the nearest one. A color
-/// counts as much as its alpha. `most` is the highest number of the file.
+/// The averages of the pixels at each place, in whole numbers. A color counts as much as its alpha.
 fn averages(
-    [width, height]: [u32; 2],
+    whole: [u32; 2],
     side: u32,
     most: u128,
     pixel: impl Fn(u32, u32) -> [u128; 4],
 ) -> Vec<[u8; 4]> {
-    let small = small_size([width, height], side);
-    let mut sums = vec![[0_u128; 5]; (small[0] * small[1]) as usize];
-    for y in 0..height {
-        for x in 0..width {
-            let place = y * small[1] / height * small[0] + x * small[0] / width;
-            let [red, green, blue, alpha] = pixel(x, y);
-            let values = [red * alpha, green * alpha, blue * alpha, alpha, 1];
-            for (sum, value) in sums[place as usize].iter_mut().zip(values) {
-                *sum += value;
-            }
-        }
-    }
-    let rounded = |sum: u128, count: u128| ((sum * 510 + count * most) / (count * most * 2)) as u8;
-    let average = |[red, green, blue, alpha, count]: [u128; 5]| {
-        let [red, green, blue] = [red, green, blue].map(|sum| rounded(sum, alpha.max(1)));
-        [red, green, blue, rounded(alpha, count)]
+    let sums = sums(whole, side, |x, y| {
+        let [red, green, blue, alpha] = pixel(x, y);
+        [red * alpha, green * alpha, blue * alpha, alpha]
+    });
+    let average = |([red, green, blue, alpha], count): ([u128; 4], u128)| {
+        let [red, green, blue] = [red, green, blue].map(|sum| rounded(sum, alpha.max(1), most));
+        [red, green, blue, rounded(alpha, count, most)]
     };
     sums.into_iter().map(average).collect()
 }
 
-/// Limits that a picture of this size is over, so that it is made smaller while it is read.
-fn in_parts([width, height]: [u32; 2]) -> Limits {
-    let mut limits = Limits::default();
-    limits.pixels = u64::from(width * height) - 1;
-    limits
+/// The same for colors that are multiplied with alpha in the file. A color above its alpha is 1.
+/// With the size of the picture as `side`, these are its pixels.
+fn averages_of_multiplied(
+    whole: [u32; 2],
+    side: u32,
+    most: u128,
+    pixel: impl Fn(u32, u32) -> [u128; 4],
+) -> Vec<[u8; 4]> {
+    let sums = sums(whole, side, |x, y| {
+        let [red, green, blue, alpha] = pixel(x, y);
+        [red.min(alpha), green.min(alpha), blue.min(alpha), alpha]
+    });
+    let average = |([red, green, blue, alpha], count): ([u128; 4], u128)| {
+        let [red, green, blue] = [red, green, blue].map(|sum| rounded(sum, alpha.max(1), 1));
+        [red, green, blue, rounded(alpha, count, most)]
+    };
+    sums.into_iter().map(average).collect()
 }
 
 fn rgba_picture() -> DynamicImage {
@@ -225,28 +227,291 @@ fn a_color_with_16_bits_counts_as_much_as_its_alpha() {
 
 #[test]
 fn a_floating_point_color_counts_as_much_as_its_alpha() {
-    let image = image::Rgba32FImage::from_fn(SIZE[0], SIZE[1], |x, y| {
-        Rgba(pixel(x, y).map(|value| f32::from(value) / 255.0))
+    let numbers = |x, y| pixel(x, y).map(|value| f32::from(value) / 255.0);
+    let straight: Vec<_> = pixels(SIZE, numbers).as_flattened().to_vec();
+    let multiplied = pixels(SIZE, |x, y| {
+        let [red, green, blue, alpha] = numbers(x, y);
+        [red * alpha, green * alpha, blue * alpha, alpha]
     });
-    let bytes = encode(&image.into(), ImageFormat::OpenExr);
-    for side in [1, 7, 33, 60] {
-        let picture = decode_with(&bytes, &Request::within(side), &Limits::default()).unwrap();
-        let wanted = averages(SIZE, side, 255, |x, y| pixel(x, y).map(u128::from));
-        assert_near(&rgba(&picture), &wanted, 1, &format!("side {side}"));
+    let multiplied = multiplied.as_flattened();
+    // An OpenEXR has always colors that are multiplied, and a TIFF can say it.
+    for (name, bytes) in [
+        ("OpenEXR", exr(SIZE, multiplied)),
+        ("TIFF", float_tiff(SIZE, 1, multiplied)),
+        ("TIFF, not multiplied", float_tiff(SIZE, 2, &straight)),
+    ] {
+        for side in [1, 7, 33, 60] {
+            let picture = decode_with(&bytes, &Request::within(side), &Limits::default()).unwrap();
+            let wanted = averages(SIZE, side, 255, |x, y| pixel(x, y).map(u128::from));
+            assert_near(&rgba(&picture), &wanted, 1, &format!("{name}, side {side}"));
+        }
+        let picture = decode_with(&bytes, &Request::full(), &Limits::default()).unwrap();
+        let wanted = pixels(SIZE, |x, y| match pixel(x, y) {
+            [_, _, _, 0] if !name.ends_with("not multiplied") => [0; 4],
+            pixel => pixel,
+        });
+        assert_near(&rgba(&picture), &wanted, 0, name);
     }
 
     // Colors without an end are not seen behind a transparent pixel.
     let endless = [f32::INFINITY, f32::NEG_INFINITY, f32::NAN, 0.0];
-    let image = image::Rgba32FImage::from_fn(8, 2, |x, _| {
-        Rgba(if x % 2 == 0 {
-            [0.2, 0.4, 0.6, 1.0]
-        } else {
-            endless
+    let odd = |odd: [f32; 4]| {
+        pixels([8, 2], |x, _| {
+            if x % 2 == 0 {
+                [0.2, 0.4, 0.6, 1.0]
+            } else {
+                odd
+            }
         })
-    });
-    let bytes = encode(&image.into(), ImageFormat::OpenExr);
-    let picture = decode_with(&bytes, &Request::within(4), &Limits::default()).unwrap();
-    assert_near(&rgba(&picture), &[[51, 102, 153, 128]; 4], 0, "endless");
+    };
+    let within = |bytes: &[u8]| {
+        let picture = decode_with(bytes, &Request::within(4), &Limits::default()).unwrap();
+        rgba(&picture)
+    };
+    let hidden = odd(endless);
+    for bytes in [
+        exr([8, 2], hidden.as_flattened()),
+        float_tiff([8, 2], 2, hidden.as_flattened()),
+    ] {
+        assert_near(&within(&bytes), &[[51, 102, 153, 128]; 4], 0, "hidden");
+    }
+    // A color without an end that is seen is white or black, and what is not a number is 1.
+    let seen = odd([f32::INFINITY, f32::NEG_INFINITY, f32::NAN, 0.5]);
+    let bytes = exr([8, 2], seen.as_flattened());
+    assert_near(&within(&bytes), &[[255, 0, 255, 191]; 4], 0, "seen");
+}
+
+/// OpenEXR can have more light than alpha, for example in a flame. In the size of the file, the color
+/// is cut to 1. In a smaller picture, the light counts as it is, and only the average is cut.
+#[test]
+fn light_above_alpha_does_not_overflow() {
+    let light = [
+        [3.0, 0.5, 0.25, 0.5],
+        // No color can be seen without alpha.
+        [1.0, 1.0, 1.0, 0.0],
+        // More than opaque is opaque, and the color belongs to that alpha.
+        [1.0, 0.5, 0.0, 2.0],
+        [-1.0, 0.25, 1e30, 1e-30],
+    ];
+    let request = |bytes: &[u8], request: &Request| {
+        rgba(&decode_with(bytes, request, &Limits::default()).unwrap())
+    };
+    let bytes = exr([4, 1], light.as_flattened());
+    let wanted = [
+        [255, 255, 128, 128],
+        [0; 4],
+        [128, 64, 0, 255],
+        [0, 255, 255, 0],
+    ];
+    assert_near(&request(&bytes, &Request::full()), &wanted, 0, "light");
+
+    // The light has 1.8 times the highest color, and half the weight of the black pixel beside it.
+    let pair = [[0.9, 0.0, 0.0, 0.5], [0.0, 0.0, 0.0, 1.0]];
+    let bytes = exr([2, 1], pair.as_flattened());
+    let found = request(&bytes, &Request::within(1));
+    assert_near(&found, &[[153, 0, 0, 191]], 0, "a pair");
+    // The highest numbers of all, at more places than the short sums take.
+    let bright = vec![[f32::MAX, f32::MAX, 0.0, 1.0]; 100 * 100];
+    let bytes = exr([100, 100], bright.as_flattened());
+    for side in [1, 10] {
+        let found = request(&bytes, &Request::within(side));
+        let wanted = vec![[255, 255, 0, 255]; (side * side) as usize];
+        assert_near(&found, &wanted, 0, "bright");
+    }
+}
+
+fn pixels<T>([width, height]: [u32; 2], pixel: impl Fn(u32, u32) -> T) -> Vec<T> {
+    let places = (0..height).flat_map(|y| (0..width).map(move |x| (x, y)));
+    places.map(|(x, y)| pixel(x, y)).collect()
+}
+
+fn exr([width, height]: [u32; 2], numbers: &[f32]) -> Vec<u8> {
+    let image = image::Rgba32FImage::from_raw(width, height, numbers.to_vec()).unwrap();
+    encode(&image.into(), ImageFormat::OpenExr)
+}
+
+fn float_tiff(size: [u32; 2], extra: u32, numbers: &[f32]) -> Vec<u8> {
+    let strip = numbers.iter().flat_map(|number| number.to_le_bytes());
+    let entries = [
+        (258, 32),
+        (259, 1),
+        (262, 2),
+        (277, 4),
+        (338, extra),
+        (339, 3),
+    ];
+    raw_tiff(size, &entries, &[strip.collect()])
+}
+
+/// A TIFF with alpha. `photometric` is 2 for RGB, 1 for gray, and 0 for gray whose highest number is
+/// black. `extra` is 1 for colors that are multiplied with alpha, and 2 for others.
+fn tiff(
+    size: [u32; 2],
+    bits: u32,
+    photometric: u32,
+    extra: u32,
+    is_planar: bool,
+    pixel: impl Fn(u32, u32) -> [u16; 4],
+) -> Vec<u8> {
+    let channels: &[usize] = if photometric == 2 {
+        &[0, 1, 2, 3]
+    } else {
+        &[0, 3]
+    };
+    let number = |number: u16| match bits {
+        8 => vec![number as u8],
+        _ => number.to_le_bytes().to_vec(),
+    };
+    let pixels = pixels(size, pixel);
+    let strips = if is_planar {
+        let of_channel =
+            |channel: &usize| pixels.iter().flat_map(|p| number(p[*channel])).collect();
+        channels.iter().map(of_channel).collect()
+    } else {
+        let numbers = pixels.iter().flat_map(|p| channels.iter().map(|c| p[*c]));
+        vec![numbers.flat_map(number).collect()]
+    };
+    let entries = [
+        (258, bits),
+        (259, 1),
+        (262, photometric),
+        (277, channels.len() as u32),
+        (284, if is_planar { 2 } else { 1 }),
+        (338, extra),
+    ];
+    raw_tiff(size, &entries, &strips)
+}
+
+/// Numbers up to alpha, some above it, and some behind a transparent pixel.
+fn multiplied_pixel(x: u32, y: u32) -> [u8; 4] {
+    let [red, green, blue, alpha] = pixel(x, y);
+    let up_to = |number: u8| (u16::from(number) * u16::from(alpha) / 255) as u8;
+    match noise(x + 400, y) % 5 {
+        0 => [red, green, blue, alpha],
+        _ => [up_to(red), up_to(green), up_to(blue), alpha],
+    }
+}
+
+fn deep_multiplied_pixel(x: u32, y: u32) -> [u16; 4] {
+    let [red, green, blue, alpha] = deep_pixel(x, y);
+    let up_to = |number: u16| (u32::from(number) * u32::from(alpha) / 65_535) as u16;
+    match noise(x + 400, y) % 5 {
+        0 => [red, green, blue, alpha],
+        _ => [up_to(red), up_to(green), up_to(blue), alpha],
+    }
+}
+
+#[test]
+fn colors_that_are_multiplied_with_alpha_are_divided_by_it() {
+    let longest = SIZE[0].max(SIZE[1]);
+    // The picture fits into the memory, and its sums do not. Then it is divided before the average.
+    let mut few = Limits::default();
+    few.decoder_bytes = u64::from(SIZE[0] * SIZE[1] * 4);
+    for bits in [8, 16] {
+        let stored = |x, y| match bits {
+            8 => multiplied_pixel(x, y).map(u16::from),
+            _ => deep_multiplied_pixel(x, y),
+        };
+        let most = if bits == 8 { 255 } else { 65_535 };
+        for photometric in [0, 1, 2] {
+            let numbers = |x, y| {
+                let [red, green, blue, alpha] = stored(x, y).map(u128::from);
+                match photometric {
+                    2 => [red, green, blue, alpha],
+                    1 => [red, red, red, alpha],
+                    // Alpha is the number of black.
+                    _ => {
+                        let gray = alpha.saturating_sub(red);
+                        [gray, gray, gray, alpha]
+                    }
+                }
+            };
+            for is_planar in [false, true] {
+                let bytes = tiff(SIZE, bits, photometric, 1, is_planar, stored);
+                let name = format!("{bits} bits, kind {photometric}, alone {is_planar}");
+                for side in [1, 7, 20, 33, 60, longest] {
+                    let wanted = averages_of_multiplied(SIZE, side, most, numbers);
+                    // The sums of 16 bits are not exact.
+                    let tolerance = if bits == 16 && side < longest { 1 } else { 0 };
+                    let mut ways = vec![(Limits::default(), tolerance)];
+                    if side < longest {
+                        ways.push((in_parts(SIZE), tolerance));
+                    }
+                    if side == 60 && bits == 8 {
+                        ways.push((few, 1));
+                    }
+                    for (limits, tolerance) in ways {
+                        let picture = decode_with(&bytes, &Request::within(side), &limits).unwrap();
+                        assert_near(
+                            &rgba(&picture),
+                            &wanted,
+                            tolerance,
+                            &format!("{name}, {side}"),
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Multiples of 5 and of 51, so that each product is a whole number.
+#[test]
+fn the_same_picture_in_both_forms_gives_the_same_result() {
+    let straight = |x, y| {
+        let [red, green, blue, alpha] = pixel(x, y).map(|number| u16::from(number) / 51);
+        let low = u16::from(noise(x, y + 500)) % 10 * 5;
+        match alpha {
+            0 => [0; 4],
+            _ => [red * 50 + low.min(5), green * 50, blue * 50 + 5, alpha * 51],
+        }
+    };
+    let multiplied = |x, y| {
+        let [red, green, blue, alpha] = straight(x, y);
+        let product = |number: u16| {
+            assert_eq!(number * (alpha / 51) % 5, 0);
+            number * (alpha / 51) / 5
+        };
+        [product(red), product(green), product(blue), alpha]
+    };
+    let deep =
+        |[red, green, blue, alpha]: [u16; 4]| [red * 257, green * 257, blue * 257, alpha * 257];
+    let numbers = |[red, green, blue, alpha]: [u16; 4]| {
+        [red, green, blue, alpha].map(|number| f32::from(number) / 255.0)
+    };
+    let floats = pixels(SIZE, |x, y| numbers(multiplied(x, y)));
+    let files = [
+        ("8 bits", tiff(SIZE, 8, 2, 1, false, multiplied), 0),
+        ("8 bits alone", tiff(SIZE, 8, 2, 1, true, multiplied), 0),
+        (
+            "16 bits",
+            tiff(SIZE, 16, 2, 1, false, |x, y| deep(multiplied(x, y))),
+            1,
+        ),
+        ("OpenEXR", exr(SIZE, floats.as_flattened()), 1),
+    ];
+    let other = tiff(SIZE, 8, 2, 2, false, straight);
+    for request in [1, 7, 20, 33, 60]
+        .map(Request::within)
+        .into_iter()
+        .chain([Request::full()])
+    {
+        let wanted = rgba(&decode_with(&other, &request, &Limits::default()).unwrap());
+        for (name, bytes, tolerance) in &files {
+            let tolerance = if request == Request::full() {
+                0
+            } else {
+                *tolerance
+            };
+            let picture = decode_with(bytes, &request, &Limits::default()).unwrap();
+            assert_near(
+                &rgba(&picture),
+                &wanted,
+                tolerance,
+                &format!("{name}, {request:?}"),
+            );
+        }
+    }
 }
 
 #[test]
@@ -292,12 +557,7 @@ fn a_turned_picture_has_the_same_averages_in_both_ways() {
     let stored = averages(SIZE, 20, 255, |x, y| pixel(x, y).map(u128::from));
     let stored = RgbaImage::from_raw(width, height, stored.concat()).unwrap();
     for number in 1..=8 {
-        let mut wanted = DynamicImage::from(stored.clone());
-        let direction = Direction::from_exif(number).unwrap();
-        wanted.apply_orientation(
-            image::metadata::Orientation::from_exif(direction.exif() as u8).unwrap(),
-        );
-        let wanted = wanted.into_rgba8();
+        let wanted = turned(stored.clone(), number).into_rgba8();
         let wanted: Vec<_> = wanted.pixels().map(|pixel| pixel.0).collect();
         let exif = common::exif(number, 0);
         for (image, tolerance) in [(&image, 0), (&deep, 1)] {
@@ -310,6 +570,27 @@ fn a_turned_picture_has_the_same_averages_in_both_ways() {
         let bytes = common::webp_with_exif(&image, &exif);
         let picture = decode_with(&bytes, &request, &Limits::default()).unwrap();
         assert_near(&rgba(&picture), &wanted, 0, &format!("WebP {number}"));
+    }
+}
+
+/// More pixels at one place have longer sums.
+#[test]
+fn a_large_area_of_multiplied_colors_keeps_its_color() {
+    let size = [100, 100];
+    let floats = vec![[0.25_f32, 0.1, 0.0, 0.5]; 100 * 100];
+    let files = [
+        exr(size, floats.as_flattened()),
+        tiff(size, 8, 2, 1, false, |_, _| [64, 26, 0, 128]),
+        tiff(size, 16, 2, 1, false, |_, _| {
+            [64, 26, 0, 128].map(|n| n * 257)
+        }),
+    ];
+    for bytes in files {
+        for side in [1, 2] {
+            let picture = decode_with(&bytes, &Request::within(side), &Limits::default()).unwrap();
+            let wanted = vec![[128, 51, 0, 128]; (side * side) as usize];
+            assert_near(&rgba(&picture), &wanted, 1, &format!("side {side}"));
+        }
     }
 }
 

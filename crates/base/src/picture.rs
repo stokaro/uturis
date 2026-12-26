@@ -43,8 +43,8 @@ pub enum Pixels {
     Gray(Vec<u8>),
     /// Red, green and blue.
     Rgb(Vec<u8>),
-    /// Red, green, blue and alpha. The colors are not multiplied with alpha. Gray with alpha has
-    /// this form too.
+    /// Red, green, blue and alpha. The colors are not multiplied with alpha, also if the file has
+    /// them like that. Gray with alpha has this form too.
     Rgba(Vec<u8>),
 }
 
