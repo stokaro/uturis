@@ -40,11 +40,8 @@ enum List {
     Animation,
     /// An animation that has a picture of its own before the first frame.
     AfterStill,
-    /// The pages of a TIFF. `needs_link` is that of [`tiff::Pages`].
-    Pages {
-        places: Vec<u64>,
-        needs_link: bool,
-    },
+    /// The places of the pages.
+    Pages(Vec<u64>),
 }
 
 /// Which picture of a file is wanted, and how large.
@@ -221,9 +218,9 @@ impl<R: Read + Seek> PictureFile<R> {
             return Err(Error::not_supported(format!("{format:?} pictures")));
         }
         let found = find_frames(&mut source, format, size, limits);
-        let (frames, has_gap, list) = with_reason(found, &mut source, format, limits)?;
+        let (frames, has_gap, list) = with_reason(found, &mut source, format, None, limits)?;
         let gap = if has_gap {
-            Some(end::reason(&mut source, format, limits)?)
+            Some(end::reason(&mut source, format, None, limits)?)
         } else {
             None
         };
@@ -273,14 +270,15 @@ impl<R: Read + Seek> PictureFile<R> {
     /// [`Error::NoSuchPage`], or what is wrong with the head.
     pub fn info(&mut self, frame: u32, stop: &Stop) -> Result<Info> {
         let (format, frames, limits) = (self.format, self.frames, self.limits);
-        let mut source = self.source(frame, stop)?;
+        let page = self.page(frame)?;
+        let mut source = self.source(stop)?;
         let info = match format {
             Format::Jpeg => jpeg::info(&mut source, frames, &limits),
             Format::Png => png::info(&mut source, frames, &limits),
-            Format::Tiff => tiff::info(&mut source, frames, &limits),
+            Format::Tiff => tiff::info(&mut source, page, frames, &limits),
             format => whole::info(&mut source, format, frames, &limits),
         };
-        with_reason(info, &mut source, format, &limits)
+        with_reason(info, &mut source, format, page, &limits)
     }
 
     /// Decodes one frame.
@@ -290,7 +288,8 @@ impl<R: Read + Seek> PictureFile<R> {
     /// All kinds of [`Error`] except [`Error::UnknownFormat`] and [`Error::PasswordNeeded`].
     pub fn decode(&mut self, request: &Request, stop: &Stop) -> Result<Picture> {
         let (format, limits) = (self.format, self.limits);
-        let decoded = self.decode_frame(request, stop);
+        let page = self.page(request.frame)?;
+        let decoded = self.decode_frame(request, page, stop);
         // Only then the file is needed again. A source that failed is not read any more.
         let needs_reason = match &decoded {
             Ok(decoded) => decoded.notes.iter().any(Note::needs_reason),
@@ -298,8 +297,8 @@ impl<R: Read + Seek> PictureFile<R> {
         };
         let mut reason = Gap::Damaged;
         if needs_reason {
-            let mut source = self.source(request.frame, stop)?;
-            reason = end::reason(&mut source, format, &limits)?;
+            let mut source = self.source(stop)?;
+            reason = end::reason(&mut source, format, page, &limits)?;
         }
         let mut decoded = decoded.map_err(|error| explain(error, reason))?;
         if reason == Gap::Damaged && matches!(format, Format::Jpeg | Format::Png) {
@@ -308,7 +307,12 @@ impl<R: Read + Seek> PictureFile<R> {
         pixels::finish(decoded, reason, request.size, stop)
     }
 
-    fn decode_frame(&mut self, request: &Request, stop: &Stop) -> Result<Decoded> {
+    fn decode_frame(
+        &mut self,
+        request: &Request,
+        page: Option<u64>,
+        stop: &Stop,
+    ) -> Result<Decoded> {
         let Request {
             frame,
             size,
@@ -321,7 +325,7 @@ impl<R: Read + Seek> PictureFile<R> {
             List::AfterStill if frame > 0 => Some(frame - 1),
             _ => None,
         };
-        let mut source = self.source(frame, stop)?;
+        let mut source = self.source(stop)?;
         if format == Format::Jpeg {
             drop(source);
             return jpeg::decode(&mut self.input, size, &limits, may_have_gaps, stop);
@@ -339,7 +343,7 @@ impl<R: Read + Seek> PictureFile<R> {
             return whole::frame(source, format, index, size, &limits);
         }
         if format == Format::Tiff {
-            return tiff::decode(source, size, &limits, may_have_gaps);
+            return tiff::decode(source, page, size, &limits, may_have_gaps);
         }
         let decoded = whole::decode(source, format, size, &limits);
         let in_parts = match &decoded {
@@ -358,23 +362,23 @@ impl<R: Read + Seek> PictureFile<R> {
         self.input
     }
 
-    /// The file as the reader of this frame has to see it.
-    fn source<'a>(&'a mut self, frame: u32, stop: &'a Stop) -> Result<Source<'a>> {
-        stop.check()?;
+    /// The place of a page in a TIFF.
+    fn page(&self, frame: u32) -> Result<Option<u64>> {
         if frame >= self.frames {
             return Err(Error::NoSuchPage {
                 index: frame,
                 count: self.frames,
             });
         }
-        let List::Pages { places, needs_link } = &self.list else {
-            return Ok(Source::new(&mut self.input, stop));
-        };
-        let place = places[frame as usize];
-        let pointer = tiff::pointer(&mut Source::new(&mut self.input, stop), place)?;
-        let link = if *needs_link { tiff::NO_PAGE } else { &[] };
-        let page = Overlay::new(&mut self.input, pointer, link);
-        Ok(Source::new(page, stop))
+        Ok(match &self.list {
+            List::Pages(places) => places.get(frame as usize).copied(),
+            _ => None,
+        })
+    }
+
+    fn source<'a>(&'a mut self, stop: &'a Stop) -> Result<Source<'a>> {
+        stop.check()?;
+        Ok(Source::new(&mut self.input, stop))
     }
 }
 
@@ -409,13 +413,8 @@ fn find_frames(
             Err(error) => return Err(error),
         },
         Format::Tiff => {
-            let tiff::Pages {
-                places,
-                has_gap,
-                needs_link,
-            } = tiff::pages(source, size, limits)?;
-            let frames = places.len() as u32;
-            (frames, has_gap, List::Pages { places, needs_link })
+            let tiff::Pages { places, has_gap } = tiff::pages(source, size, limits)?;
+            (places.len() as u32, has_gap, List::Pages(places))
         }
         _ => (1, false, List::One),
     })
@@ -426,11 +425,12 @@ fn with_reason<T>(
     result: Result<T>,
     source: &mut Source<'_>,
     format: Format,
+    page: Option<u64>,
     limits: &Limits,
 ) -> Result<T> {
     match result {
         Err(error) if is_fault_of_the_file(&error) => {
-            Err(explain(error, end::reason(source, format, limits)?))
+            Err(explain(error, end::reason(source, format, page, limits)?))
         }
         result => result,
     }

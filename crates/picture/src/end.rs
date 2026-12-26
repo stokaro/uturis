@@ -18,16 +18,27 @@ const QOI_END: &[u8] = b"\0\0\0\0\0\0\0\x01";
 const JPEG_SCAN: &[u8] = b"\xff\xda";
 const JPEG_END: &[u8] = b"\xff\xd9";
 
-/// Why a decoder had a problem with this file.
-pub(crate) fn reason(source: &mut Source<'_>, format: Format, limits: &Limits) -> Result<Gap> {
-    Ok(if is_missing(source, format, limits)? {
+/// Why a decoder had a problem with this file. `page` is the place of the page in a TIFF, and
+/// without it, the first one counts.
+pub(crate) fn reason(
+    source: &mut Source<'_>,
+    format: Format,
+    page: Option<u64>,
+    limits: &Limits,
+) -> Result<Gap> {
+    Ok(if is_missing(source, format, page, limits)? {
         Gap::EndMissing
     } else {
         Gap::Damaged
     })
 }
 
-fn is_missing(source: &mut Source<'_>, format: Format, limits: &Limits) -> Result<bool> {
+fn is_missing(
+    source: &mut Source<'_>,
+    format: Format,
+    page: Option<u64>,
+    limits: &Limits,
+) -> Result<bool> {
     let end = source.seek(SeekFrom::End(0));
     let size = source.settle_io(end)?;
     let head = source.head(Format::HEAD)?;
@@ -53,7 +64,7 @@ fn is_missing(source: &mut Source<'_>, format: Format, limits: &Limits) -> Resul
             let has_size = number(8) & 0x8_0000 != 0;
             has_size && u64::from(number(20)) + 128 > size
         }
-        Format::Tiff => tiff::is_cut(source, size, limits)?,
+        Format::Tiff => tiff::is_cut(source, size, page)?,
         // An ICO has places too, but a wrong one looks like a cut file.
         Format::Avif
         | Format::Exr

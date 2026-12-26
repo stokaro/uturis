@@ -4,7 +4,7 @@ Issue: [#1](https://github.com/stokaro/uturis/issues/1). Date: 2026-12-26.
 
 The owner decided on this day: the code for viewing gets a repository of its own, it is public and under the MIT License, and it only shows files. Everything else on this page comes from a comparison of the code in [ArcForge](https://github.com/stokaro/arcforge) and [Depaper](https://github.com/stokaro/depaper). Another choice needs a changed record.
 
-`uturis-base` and `uturis-picture` exist. The second one has the code of ArcForge, and more kinds of TIFF ([#4](https://github.com/stokaro/uturis/issues/4)), HEIC ([#5](https://github.com/stokaro/uturis/issues/5)) and SVG ([#6](https://github.com/stokaro/uturis/issues/6)) are planned for it. The other crates are planned.
+`uturis-base` and `uturis-picture` exist. The second one has the code of ArcForge and the kinds of TIFF of Depaper. HEIC ([#5](https://github.com/stokaro/uturis/issues/5)) and SVG ([#6](https://github.com/stokaro/uturis/issues/6)) are planned for it. The other crates are planned.
 
 ## The crates
 

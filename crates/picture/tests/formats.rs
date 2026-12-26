@@ -670,28 +670,9 @@ fn a_kind_of_tiff_that_nobody_reads_here_has_a_head_and_no_picture() {
         tiff[at..at + 2].copy_from_slice(&value.to_le_bytes());
         tiff
     };
-    // The first code of LZW from before TIFF 6.0 is 256 in 9 bits, with the lowest bit first.
-    let mut old_lzw = changed(259, 5);
-    let pixels = old_lzw.len() - 12 * 7 * 3;
-    old_lzw[pixels..pixels + 2].copy_from_slice(&[0, 1]);
-    // The entry for the direction becomes the one for the order of the bits.
-    let reversed = |packing: u8| {
-        let mut tiff = common::black_and_white_tiff(12, 7);
-        for (tag, new, value) in [(259_u16, 259_u16, packing), (274, 266, 2)] {
-            let entry = [&tag.to_le_bytes()[..], &[4, 0, 1, 0, 0, 0]].concat();
-            let at = tiff.windows(8).position(|part| part == entry).unwrap();
-            tiff[at..at + 2].copy_from_slice(&new.to_le_bytes());
-            tiff[at + 8] = value;
-        }
-        tiff
-    };
-    let (reversed_fax, reversed_bits) = (reversed(4), reversed(8));
     for (bytes, channels) in [
         (changed(262, 8), Channels::Other),
         (changed(259, 34661), Channels::Rgb),
-        (old_lzw, Channels::Rgb),
-        (reversed_fax, Channels::Gray),
-        (reversed_bits, Channels::Gray),
     ] {
         assert_eq!(info(&bytes).channels, channels);
         assert_eq!((info(&bytes).width, info(&bytes).height), (12, 7));

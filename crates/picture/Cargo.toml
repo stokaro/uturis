@@ -22,8 +22,11 @@ image = { version = "0.25.10", default-features = false, features = [
 image-webp = "0.2.4"
 # These three read a large picture in parts.
 png = "0.18.1"
-tiff = { version = "0.11.3", default-features = false }
+tiff = "0.11.3"
 zune-jpeg = { version = "0.5.19", features = ["scaled"] }
-
-[dev-dependencies]
+# These five unpack the strips and tiles of a TIFF.
+fax = "0.3.0"
 flate2 = "1"
+lzma-rust2 = { version = "0.27.0", default-features = false, features = ["std", "xz"] }
+ruzstd = "0.9.1"
+weezl = "0.1.12"

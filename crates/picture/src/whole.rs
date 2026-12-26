@@ -1,12 +1,14 @@
 //! Pictures that the crate `image` decodes whole.
 
-use image::codecs::{gif::GifDecoder, png::PngDecoder, webp::WebPDecoder};
+use std::io::{BufReader, Read, Seek};
+
+use image::codecs::{gif::GifDecoder, png::PngDecoder, tiff::TiffDecoder, webp::WebPDecoder};
 use image::error::UnsupportedErrorKind;
 use image::{
     AnimationDecoder, ColorType, DynamicImage, GrayAlphaImage, GrayImage, ImageDecoder, ImageError,
     ImageReader, RgbImage, RgbaImage,
 };
-use uturis_base::{Error, LimitKind, Limits, Result, Source};
+use uturis_base::{Error, LimitKind, Limits, Result, Source, Stop};
 
 use crate::info::{Channels, Direction, Info, Profile, Resolution};
 use crate::pixels::{Decoded, allow_gap, check_result, check_whole, data_error, depth, filled};
@@ -95,8 +97,32 @@ pub(crate) fn decode(
 
 fn read(source: &mut Source<'_>, format: Format, size: Size, limits: &Limits) -> Result<Decoded> {
     let stop = source.stop();
+    draw(open(source, format, limits)?, format, size, limits, stop)
+}
+
+/// Decodes a page of a TIFF that has a form for this crate. The caller settles the result.
+pub(crate) fn decode_tiff(
+    page: impl Read + Seek,
+    size: Size,
+    limits: &Limits,
+    stop: &Stop,
+) -> Result<Decoded> {
+    let problem = |error| image_error(error, Format::Tiff, limits);
+    let mut decoder = TiffDecoder::new(BufReader::new(page)).map_err(problem)?;
+    decoder
+        .set_limits(image_limits(limits, 1))
+        .map_err(problem)?;
+    draw(decoder, Format::Tiff, size, limits, stop)
+}
+
+fn draw(
+    mut decoder: impl ImageDecoder,
+    format: Format,
+    size: Size,
+    limits: &Limits,
+    stop: &Stop,
+) -> Result<Decoded> {
     let problem = |error| image_error(error, format, limits);
-    let mut decoder = open(source, format, limits)?;
     let (width, height) = decoder.dimensions();
     check_result([width, height], size, limits)?;
     check_whole([width, height], decoder.total_bytes(), limits)?;
