@@ -81,6 +81,7 @@
 //! | Picture | Result | Memory |
 //! | --- | --- | --- |
 //! | JPEG, PNG and TIFF with 100 megapixels in RGB | within 2048 | 54 to 62 MiB |
+//! | PNG and TIFF with 100 megapixels in RGBA, 8 and 16 bits | within 2048 | 83 MiB |
 //! | PNG with 900 megapixels in black and white | within 2048 | 20 MiB |
 //! | PNG with the longest rows, TIFF with the largest strip | within 2048 | 91 and 122 MiB |
 //! | JPEG, PNG and TIFF with 25 megapixels in RGB | full size | 73 MiB |
@@ -102,6 +103,21 @@
 //! - A fax with 480 megapixels in one strip took 0.25 seconds.
 //!
 //! The other formats with 24 megapixels ended after about 0.1 seconds.
+//!
+//! # Smaller pictures
+//!
+//! Each pixel of a smaller picture is the average of the pixels at its place. With alpha, a color
+//! counts as much as its alpha. So red stripes on a transparent ground become half transparent and
+//! stay red, and the edge of a logo does not get darker. A place where all pixels are transparent is
+//! 0 in all four numbers, and the colors behind them cannot be seen. This does not change a picture
+//! that keeps its size: its pixels are those of the file.
+//!
+//! A picture with alpha has the same averages whether it is decoded whole or made smaller while it
+//! is read. With 16 bits, or with more than 258 pixels at a place, they can differ by 1. One case is
+//! less exact: a TIFF with alpha of 16 bits that is within the limits, while the exact sums need too
+//! much memory. With the usual limits, that is a result of more than 6 megapixels, or a strip near
+//! the limit that stores each color alone. Its numbers are rounded to 8 bits first, so colors that
+//! are almost transparent have a wrong weight.
 //!
 //! # Colors
 //!

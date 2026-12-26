@@ -7,6 +7,7 @@ use std::ops::Range;
 use image::{DynamicImage, ImageBuffer, Pixel};
 use uturis_base::{Error, Gap, Instead, LimitKind, Limits, NotShown, Result, Stop};
 
+use crate::reduce::{self, gray_alpha, same};
 use crate::{Direction, Picture, Pixels, Size};
 
 /// What the reader of one format gives.
@@ -184,11 +185,15 @@ pub(crate) fn filled(value: u8, count: u64, limits: &Limits, stop: &Stop) -> Res
 /// Turns the picture and makes it small enough, in one step and without a copy of the full size
 /// between both.
 fn upright(
-    image: DynamicImage,
+    mut image: DynamicImage,
     direction: Direction,
     side: u32,
     stop: &Stop,
 ) -> Result<DynamicImage> {
+    if let Some(small) = shrink_with_alpha(&image, side, stop)? {
+        // This gives the memory of the large picture back.
+        image = small;
+    }
     if direction == Direction::Upright && image.width().max(image.height()) <= side {
         return Ok(image);
     }
@@ -209,7 +214,38 @@ fn upright(
     ))
 }
 
-/// Each pixel of the result is the average of the pixels at its place.
+/// Makes a picture with alpha smaller, if it is too large. It is not turned yet, as in the readers
+/// that make a picture smaller themselves.
+fn shrink_with_alpha(image: &DynamicImage, side: u32, stop: &Stop) -> Result<Option<DynamicImage>> {
+    if image.width().max(image.height()) <= side {
+        return Ok(None);
+    }
+    macro_rules! shrink {
+        ($stored:expr, $pixels:expr) => {{
+            let row = |y| {
+                let length = $stored.sample_layout().height_stride;
+                $pixels(&$stored.as_raw()[y as usize * length..][..length])
+            };
+            Some(reduce::shrink(
+                $stored.dimensions().into(),
+                side,
+                stop,
+                row,
+            )?)
+        }};
+    }
+    Ok(match image {
+        DynamicImage::ImageLumaA8(stored) => shrink!(stored, gray_alpha),
+        DynamicImage::ImageLumaA16(stored) => shrink!(stored, gray_alpha),
+        DynamicImage::ImageRgba8(stored) => shrink!(stored, same::<4, _>),
+        DynamicImage::ImageRgba16(stored) => shrink!(stored, same::<4, _>),
+        DynamicImage::ImageRgba32F(stored) => shrink!(stored, same::<4, _>),
+        _ => None,
+    })
+}
+
+/// Each pixel of the result is the average of the pixels at its place. A picture with alpha is only
+/// turned here.
 fn draw<P: Pixel>(
     view: &View<'_, P>,
     side: u32,

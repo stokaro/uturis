@@ -159,7 +159,7 @@ fn read_rows(
     let stop = source.stop();
     let problem = |error| png_error(error, limits);
     let mut decoder = Decoder::new_with_limits(source.restart(), png_limits(limits));
-    // Colors of 16 bits stay, so that they can be rounded.
+    // Colors of 16 bits stay, so that they can be rounded or weighted.
     decoder.set_transformations(png::Transformations::EXPAND);
     decoder.set_ignore_text_chunk(true);
     decoder.set_ignore_iccp_chunk(true);
@@ -182,12 +182,16 @@ fn read_rows(
     let samples = color.samples();
     let is_deep = bits == png::BitDepth::Sixteen;
     let side = size.side();
-    // The readers of a row differ only in the number of its channels.
+    // With alpha, the numbers of 16 bits stay for the averages. So a color that is almost
+    // transparent has its exact weight.
+    let has_alpha = matches!(samples, 2 | 4);
+    let is_rounded = is_deep && !has_alpha;
+    // The readers of a row differ only in the form of its pixels.
     macro_rules! draw {
         ($channels:literal, $pixels:expr) => {{
-            let mut canvas = Canvas::<$channels>::new([width, height], side, limits, stop)?;
+            let mut canvas = Canvas::<$channels, _>::new([width, height], side, limits, stop)?;
             let mut done = 0;
-            let result = each_row(&mut reader, is_deep, limits, stop, |at, step, row| {
+            let result = each_row(&mut reader, is_rounded, limits, stop, |at, step, row| {
                 canvas.add(at, step, $pixels(row));
                 done += 1;
             });
@@ -209,10 +213,12 @@ fn read_rows(
         }};
     }
     let image = match samples {
-        1 => draw!(1, same::<1>),
-        2 => draw!(4, gray_alpha),
-        3 => draw!(3, same::<3>),
-        _ => draw!(4, same::<4>),
+        1 => draw!(1, same::<1, u8>),
+        2 if is_deep => draw!(4, deep_gray_alpha),
+        2 => draw!(4, gray_alpha::<u8>),
+        3 => draw!(3, same::<3, u8>),
+        _ if is_deep => draw!(4, deep),
+        _ => draw!(4, same::<4, u8>),
     };
     Ok(Decoded {
         image,
@@ -221,10 +227,26 @@ fn read_rows(
     })
 }
 
+/// RGBA with 16 bits, as it is in the file.
+fn deep(row: &[u8]) -> impl Iterator<Item = [u16; 4]> + '_ {
+    let pixels = row.as_chunks::<8>().0.iter();
+    pixels.map(|bytes| [0, 2, 4, 6].map(|at| u16::from_be_bytes([bytes[at], bytes[at + 1]])))
+}
+
+/// Gray with alpha of 16 bits as RGBA.
+fn deep_gray_alpha(row: &[u8]) -> impl Iterator<Item = [u16; 4]> + '_ {
+    let pixels = row.as_chunks::<4>().0.iter();
+    pixels.map(|&[high, low, alpha_high, alpha_low]| {
+        let gray = u16::from_be_bytes([high, low]);
+        let alpha = u16::from_be_bytes([alpha_high, alpha_low]);
+        [gray, gray, gray, alpha]
+    })
+}
+
 /// Gives each row with the place of its first pixel, and the distance to the next one.
 fn each_row(
     reader: &mut png::Reader<&mut Source<'_>>,
-    is_deep: bool,
+    is_rounded: bool,
     limits: &Limits,
     stop: &Stop,
     mut draw: impl FnMut([u32; 2], u32, &[u8]),
@@ -236,7 +258,7 @@ fn each_row(
     } else {
         &WHOLE
     };
-    // A row of 16 bits with 8.
+    // A row of 16 bits, rounded to 8.
     let mut short = Vec::new();
     for &[x, y, across, down] in passes {
         // A pass without a column has no rows either.
@@ -249,7 +271,7 @@ fn each_row(
                 .next_row()
                 .map_err(problem)?
                 .ok_or_else(|| Error::damaged("a row of the PNG is missing"))?;
-            if is_deep {
+            if is_rounded {
                 let samples = row.data().as_chunks::<2>().0.iter();
                 short.clear();
                 short.extend(samples.map(|bytes| rounded(u16::from_be_bytes(*bytes))));
@@ -345,7 +367,14 @@ mod tests {
                 let bytes = encoded(interlaced, sixteen);
                 let decoded = reduced(&bytes, side, false, &Stop::new()).unwrap();
                 let layout = format!("side {side}, interlaced {interlaced}, 16 bits {sixteen}");
-                assert_eq!(decoded.image, result(side), "{layout}");
+                // The sums of 16 bits are not exact, so a half can go down.
+                let tolerance = if sixteen { 1 } else { 0 };
+                let (found, wanted) = (decoded.image.into_rgba8(), result(side).into_rgba8());
+                assert_eq!(found.dimensions(), wanted.dimensions(), "{layout}");
+                let numbers = found.iter().zip(wanted.iter());
+                for (found, wanted) in numbers {
+                    assert!(found.abs_diff(*wanted) <= tolerance, "{layout}");
+                }
                 let note = sixteen.then_some(Note::Depth { bits: 16 });
                 assert_eq!(decoded.notes.first(), note.as_ref(), "{layout}");
             }

@@ -61,6 +61,9 @@ pub enum Size {
     Full,
     /// The longest side has at most this many pixels. A smaller picture keeps its size.
     ///
+    /// Each pixel is the average of those at its place, and with alpha a color counts as much as its
+    /// alpha.
+    ///
     /// A JPEG with a great need for memory can become smaller than this, but never less than an
     /// eighth of its size.
     Within(u32),
