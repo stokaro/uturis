@@ -22,8 +22,11 @@
 //! A frame of an animation is the whole picture at that moment. To show one, the crate decodes all
 //! frames before it. The first frame of a PNG is the picture that programs without animations show.
 //!
-//! JPEG with 12 bits, arithmetic coding or several sizes, TIFF with palettes, Lab, 2 or 4 bits, fax
-//! group 3 or JBIG, AVIF and HEIC are not supported. More kinds of TIFF, HEIC and SVG are planned.
+//! JPEG with 12 bits, arithmetic coding or several sizes is not supported. The same is true for TIFF
+//! with palettes, Lab, 2 or 4 bits, fax group 3, JBIG, the first pixel in the lowest bit, or LZW in
+//! the form from before TIFF 6.0. HEIC and AVIF are known formats, and not read. More kinds of TIFF
+//! and HEIC are planned. SVG is planned as a function of its own, because an SVG has no size in
+//! pixels and needs fonts.
 //!
 //! # Cut and damaged files
 //!
@@ -40,6 +43,9 @@
 //!   Many programs write the list of the pages last, and then a cut file has no list.
 //!
 //! A cut file is [`Error::Damaged`] for the other formats, and for a TIFF without this sign.
+//!
+//! Damage can also stay hidden. JPEG has no checksum, so one wrong byte inside of its data can give
+//! a picture with wrong colors, without an error and without a note.
 //!
 //! # Limits
 //!
@@ -79,8 +85,10 @@
 //! # Colors
 //!
 //! The crate converts no colors. The result has the values of the file, and [`Info::profile`] says
-//! what they mean. Whether this crate or the program makes sRGB out of them is still open, see
-//! [issue 1](https://github.com/stokaro/uturis/issues/1).
+//! what they mean. If the crate makes sRGB out of them one day, this will be a choice of the caller.
+//!
+//! The profile fits the pixels of [`Picture`], also those of a gray file. It does not fit the result
+//! of [`Pixels::into_rgba`] for a gray file, and never the one of a CMYK file.
 //!
 //! Three things happen to the values on the way:
 //!

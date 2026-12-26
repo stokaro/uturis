@@ -40,8 +40,11 @@ enum List {
     Animation,
     /// An animation that has a picture of its own before the first frame.
     AfterStill,
-    /// The places of the pages.
-    Pages(Vec<u64>),
+    /// The pages of a TIFF. `needs_link` is that of [`tiff::Pages`].
+    Pages {
+        places: Vec<u64>,
+        needs_link: bool,
+    },
 }
 
 /// Which picture of a file is wanted, and how large.
@@ -202,7 +205,7 @@ impl<R: Read + Seek> PictureFile<R> {
     /// # Errors
     ///
     /// [`Error::UnknownFormat`] if this is no picture. [`Error::NotSupported`] if it is one of a
-    /// format that the crate knows by name only. A picture that is damaged can still be opened, and
+    /// format that this build does not read, see [`Format::is_supported`]. A picture that is damaged can still be opened, and
     /// the error comes from [`PictureFile::info`] or [`PictureFile::decode`].
     pub fn open(mut input: R, hint: Option<Format>, limits: &Limits, stop: &Stop) -> Result<Self> {
         stop.check()?;
@@ -213,7 +216,10 @@ impl<R: Read + Seek> PictureFile<R> {
         }
         let mut source = Source::new(&mut input, stop);
         let head = source.head(Format::HEAD)?;
-        let format = Format::detect(&head, hint).ok_or_else(|| Format::missing(&head))?;
+        let format = Format::detect(&head, hint).ok_or(Error::UnknownFormat)?;
+        if !format.is_supported() {
+            return Err(Error::not_supported(format!("{format:?} pictures")));
+        }
         let found = find_frames(&mut source, format, size, limits);
         let (frames, has_gap, list) = with_reason(found, &mut source, format, limits)?;
         let gap = if has_gap {
@@ -242,6 +248,9 @@ impl<R: Read + Seek> PictureFile<R> {
     }
 
     /// How many frames or pages the file has. It is at least 1.
+    ///
+    /// The list of a cut or damaged file can end early. Then this is the number of the frames that
+    /// were found, and only [`PictureFile::frames_gap`] says that some are missing.
     #[must_use]
     pub fn frames(&self) -> u32 {
         self.frames
@@ -343,17 +352,14 @@ impl<R: Read + Seek> PictureFile<R> {
                 count: self.frames,
             });
         }
-        match &self.list {
-            List::Pages(places) if frame > 0 => {
-                let place = places[frame as usize];
-                let mut source = Source::new(&mut self.input, stop);
-                let (at, bytes) = tiff::pointer(&mut source, place)?;
-                drop(source);
-                let page = Overlay::replacing(&mut self.input, at, bytes);
-                Ok(Source::new(page, stop))
-            }
-            _ => Ok(Source::new(&mut self.input, stop)),
-        }
+        let List::Pages { places, needs_link } = &self.list else {
+            return Ok(Source::new(&mut self.input, stop));
+        };
+        let place = places[frame as usize];
+        let pointer = tiff::pointer(&mut Source::new(&mut self.input, stop), place)?;
+        let link = if *needs_link { tiff::NO_PAGE } else { &[] };
+        let page = Overlay::new(&mut self.input, pointer, link);
+        Ok(Source::new(page, stop))
     }
 }
 
@@ -384,8 +390,13 @@ fn find_frames(
             Err(error) => return Err(error),
         },
         Format::Tiff => {
-            let tiff::Pages { places, has_gap } = tiff::pages(source, limits)?;
-            (places.len() as u32, has_gap, List::Pages(places))
+            let tiff::Pages {
+                places,
+                has_gap,
+                needs_link,
+            } = tiff::pages(source, size, limits)?;
+            let frames = places.len() as u32;
+            (frames, has_gap, List::Pages { places, needs_link })
         }
         _ => (1, false, List::One),
     })

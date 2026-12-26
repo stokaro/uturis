@@ -38,8 +38,8 @@ pub struct Info {
 /// In a CMYK file with the mark of Adobe, 255 stands for no ink and 0 for all of it. A PDF needs a
 /// `Decode` array for such values. Without the mark it is the other way around.
 ///
-/// [`PictureFile::decode`](crate::PictureFile::decode) takes 255 as no ink for both. Such a file
-/// without the mark is rare, and becomes a negative.
+/// [`PictureFile::decode`](crate::PictureFile::decode) looks at the mark. For both kinds, it
+/// multiplies the light that each color leaves with the light that black leaves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct JpegInfo {

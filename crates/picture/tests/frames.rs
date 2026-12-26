@@ -247,6 +247,41 @@ fn a_list_of_pages_that_goes_wrong_ends_there() {
     assert!(matches!(open(&empty), Err(Error::Damaged { .. })));
 }
 
+/// Some programs write no place of a next page, if the entries of the last page end the file.
+#[test]
+fn a_tiff_can_end_after_the_last_entry_of_its_last_page() {
+    let small = pages(&[(3, 2, 10, 1), (3, 2, 20, 1), (3, 2, 30, 1)]);
+    let mut big = Cursor::new(Vec::new());
+    let mut encoder = tiff::encoder::TiffEncoder::new_big(&mut big).unwrap();
+    encoder
+        .write_image::<tiff::encoder::colortype::Gray8>(3, 2, &[30; 6])
+        .unwrap();
+    for (bytes, frames, size) in [(small, 3, 4), (big.into_inner(), 1, 8)] {
+        // The encoder puts the entries of the last page at the end, and zeros after them.
+        let end = bytes.len() - size;
+        assert_eq!(bytes[end..], vec![0; size]);
+        let mut file = open(&bytes[..end]).unwrap();
+        assert_eq!((file.frames(), file.frames_gap()), (frames, None));
+        for frame in 0..frames {
+            let info = file.info(frame, &Stop::new()).unwrap();
+            assert_eq!((info.width, info.height), (3, 2));
+            let request = Request::full().of_frame(frame);
+            let picture = file.decode(&request, &Stop::new()).unwrap();
+            assert_eq!(picture.not_shown, []);
+            let gray = if frames == 1 {
+                30
+            } else {
+                10 + frame as u8 * 10
+            };
+            assert_eq!(rgba(&picture), [[gray, gray, gray, 255]; 6]);
+        }
+        // One byte less is a cut file.
+        let cut = open(&bytes[..end - 1]);
+        let is_whole = cut.is_ok_and(|file| file.frames_gap().is_none());
+        assert!(!is_whole);
+    }
+}
+
 #[test]
 fn a_file_with_too_many_pages_is_refused_quickly() {
     // Pages without an entry, one after the other.

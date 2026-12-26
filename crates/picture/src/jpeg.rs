@@ -84,7 +84,7 @@ pub(crate) fn decode(
 
     // Some programs forget the last marker. With it, the decoder can say whether all rows are there.
     let end: &[u8] = if is_cut { &[0xff, 0xd9] } else { &[] };
-    let mut source = Source::new(Overlay::adding(&mut *input, end), stop);
+    let mut source = Source::new(Overlay::new(&mut *input, Default::default(), end), stop);
     let (decoded, missing) = decode_with(&mut source, &scan, size, limits, true);
     match source.settle(decoded) {
         Ok(decoded) if !is_cut => return Ok(decoded),
@@ -142,6 +142,9 @@ fn decode_rows(
         .ok_or_else(|| Error::damaged("the JPEG has no size"))?;
     let output_color = match decoder.input_colorspace() {
         Some(color @ (ColorSpace::Luma | ColorSpace::LumaA | ColorSpace::RGBA)) => color,
+        // The decoder makes RGB out of CMYK as if 255 stands for no ink. This is true only for a
+        // file with the mark of Adobe. So the others come as they are.
+        Some(ColorSpace::CMYK) if scan.adobe_transform.is_none() => ColorSpace::CMYK,
         _ => ColorSpace::RGB,
     };
     decoder.set_options(decoder.options().jpeg_set_out_colorspace(output_color));
@@ -177,6 +180,10 @@ fn decode_rows(
         ColorSpace::RGBA => {
             RgbaImage::from_raw(width, height, output).map(DynamicImage::ImageRgba8)
         }
+        ColorSpace::CMYK => {
+            let output = rgb_of_inks(output, &stop)?;
+            RgbImage::from_raw(width, height, output).map(DynamicImage::ImageRgb8)
+        }
         _ => RgbImage::from_raw(width, height, output).map(DynamicImage::ImageRgb8),
     };
     Ok(Decoded {
@@ -184,6 +191,24 @@ fn decode_rows(
         direction,
         notes: Vec::new(),
     })
+}
+
+/// RGB for amounts of cyan, magenta, yellow and black, where 0 stands for no ink. It is the formula
+/// of the decoder for the values of Adobe, which are the other way around.
+fn rgb_of_inks(mut bytes: Vec<u8>, stop: &Stop) -> Result<Vec<u8>> {
+    let pixels = bytes.len() / 4;
+    for pixel in 0..pixels {
+        if pixel.is_multiple_of(1 << 20) {
+            stop.check()?;
+        }
+        let light = u32::from(255 - bytes[pixel * 4 + 3]);
+        for channel in 0..3 {
+            let product = u32::from(255 - bytes[pixel * 4 + channel]) * light + 128;
+            bytes[pixel * 3 + channel] = ((product + (product >> 8)) >> 8) as u8;
+        }
+    }
+    bytes.truncate(pixels * 3);
+    Ok(bytes)
 }
 
 type Jpeg<'a, 'b> = JpegDecoder<&'a mut Source<'b>>;

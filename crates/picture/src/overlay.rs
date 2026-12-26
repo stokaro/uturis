@@ -15,21 +15,13 @@ pub(crate) struct Overlay<'a> {
 }
 
 impl<'a> Overlay<'a> {
-    pub fn replacing(input: &'a mut dyn Input, place: u64, bytes: Vec<u8>) -> Self {
+    /// `replaced` has the place in the file and the new bytes, and `added` comes after the end.
+    pub fn new(input: &'a mut dyn Input, replaced: (u64, Vec<u8>), added: &'static [u8]) -> Self {
         Self {
             input,
             place: 0,
-            replaced: (place, bytes),
-            added: &[],
-        }
-    }
-
-    pub fn adding(input: &'a mut dyn Input, bytes: &'static [u8]) -> Self {
-        Self {
-            input,
-            place: 0,
-            replaced: (0, Vec::new()),
-            added: bytes,
+            replaced,
+            added,
         }
     }
 }

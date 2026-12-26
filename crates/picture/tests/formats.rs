@@ -101,13 +101,37 @@ fn the_content_decides_the_format_and_only_tga_needs_a_hint() {
     for bytes in [&b""[..], b"\xff", b"ordinary text\n"] {
         assert!(matches!(open(bytes), Err(Error::UnknownFormat)));
     }
-    let avif = b"\0\0\0\x20ftypavif\0\0\0\0avifmif1miafMA1B";
-    assert!(matches!(open(avif), Err(Error::NotSupported { .. })));
-
+    // Known, and not read. The first name can be a general one.
+    for (names, format) in [
+        (&b"avif\0\0\0\0avifmif1miafMA1B"[..], Some(Format::Avif)),
+        (b"mif1\0\0\0\0mif1avif", Some(Format::Avif)),
+        (b"heic\0\0\0\0mif1heic", Some(Format::Heic)),
+        (b"mif1\0\0\0\0mif1heicmiaf", Some(Format::Heic)),
+        (b"msf1\0\0\0\0msf1hevc", Some(Format::Heic)),
+        // A video
+        (b"isom\0\0\x02\0isomiso2avc1mp41", None),
+    ] {
+        let length = (names.len() as u32 + 8).to_be_bytes();
+        // What comes after the list does not count.
+        let file = [&length[..], b"ftyp", names, b"heicavif"].concat();
+        assert_eq!(Format::detect(&file, None), format, "{names:?}");
+        match open(&file) {
+            Err(Error::NotSupported { .. }) if format.is_some() => {}
+            Err(Error::UnknownFormat) if format.is_none() => {}
+            other => panic!("{names:?}: {other:?}"),
+        }
+    }
+    for sample in common::samples() {
+        assert!(sample.format.is_supported());
+    }
+    assert!(!Format::Heic.is_supported() && !Format::Avif.is_supported());
+    assert_eq!(Format::from_extension("HEIC"), Some(Format::Heic));
+    assert_eq!(Format::from_extension("heif"), Some(Format::Heic));
+    assert_eq!(Format::from_extension("avif"), Some(Format::Avif));
     assert_eq!(Format::from_extension("TGA"), Some(Format::Tga));
     assert_eq!(Format::from_extension("jpeg"), Some(Format::Jpeg));
     assert_eq!(Format::from_extension("dds"), Some(Format::Dds));
-    for other in ["avif", "txt", ""] {
+    for other in ["jxl", "txt", ""] {
         assert_eq!(Format::from_extension(other), None);
     }
 }
@@ -209,6 +233,58 @@ const LOSSLESS_JPEG: &str = "\
     e170b85c2e1706c970b85c2e170b85c2e0d92e170b85c2e170b85c1b25c2e170b85c2e170b8364b85c2e\
     170b85c2e1706c970b85c2e170b85c2e1fffd9";
 
+/// Made by ImageMagick: 8 × 8 pixels with 55 of each color and 35 of black. It has the mark of Adobe,
+/// and stores 255 less the color as YCbCr, which is 55, 128 and 128, and 220 for black.
+const CMYK_JPEG: &str = "\
+    ffd8ffee000e41646f626500640000000002ffdb00430001010101010101010101010101010101010101\
+    010101010101010101010101010101010101010101010101010101010101010101010101010101010101\
+    010101ffdb00430101010101010101010101010101010101010101010101010101010101010101010101\
+    010101010101010101010101010101010101010101010101010101010101ffc000140800080008040111\
+    00021101031101041100ffc4001400010000000000000000000000000000000affc40014100100000000\
+    000000000000000000000000ffc40014010100000000000000000000000000000000ffc4001411010000\
+    0000000000000000000000000000ffda000e040100021103110400003f0036e05c0fffd9";
+
+fn bytes_of(hex: &str) -> Vec<u8> {
+    let digits: Vec<u8> = hex.bytes().filter(u8::is_ascii_hexdigit).collect();
+    let pairs = digits
+        .chunks(2)
+        .map(|pair| std::str::from_utf8(pair).unwrap());
+    pairs
+        .map(|pair| u8::from_str_radix(pair, 16).unwrap())
+        .collect()
+}
+
+#[test]
+fn the_mark_of_adobe_says_what_the_values_of_a_cmyk_jpeg_mean() {
+    let bytes = bytes_of(CMYK_JPEG);
+    let mark = bytes.windows(5).position(|part| part == b"Adobe").unwrap();
+    // The values are CMYK as they are.
+    let mut plain = bytes.clone();
+    assert_eq!(std::mem::replace(&mut plain[mark + 11], 0), 2);
+    let mut unmarked = bytes.clone();
+    unmarked.drain(mark - 4..mark + 12);
+    for (bytes, transform, color) in [
+        // 200 and 220 out of 255 are the light that is left.
+        (bytes, Some(2), [173, 173, 173]),
+        // The light is 55, 128, 128 and 220.
+        (plain, Some(0), [47, 110, 110]),
+        // The ink is 55, 128, 128 and 220.
+        (unmarked, None, [27, 17, 17]),
+    ] {
+        let info = info(&bytes);
+        assert_eq!(info.channels, Channels::Cmyk);
+        assert_eq!(info.jpeg.unwrap().adobe_transform, transform);
+        for request in [Request::full(), Request::within(3)] {
+            let picture = decode(&bytes, &request).unwrap();
+            assert!(matches!(picture.pixels, Pixels::Rgb(_)));
+            for found in rgba(&picture) {
+                let wanted = [color[0], color[1], color[2], 255];
+                assert!(is_near(found, wanted, 3), "{transform:?}: {found:?}");
+            }
+        }
+    }
+}
+
 #[test]
 fn the_head_of_a_jpeg_says_what_a_pdf_has_to_know() {
     let jpeg = |bytes: &[u8]| {
@@ -232,14 +308,7 @@ fn the_head_of_a_jpeg_says_what_a_pdf_has_to_know() {
     let other = common::with_segment(gray, 0xee, b"Ducky\0\x01\0\x04\0\0\0\x32");
     assert_eq!(jpeg(&other), (1, false, None));
 
-    let digits: Vec<u8> = LOSSLESS_JPEG
-        .bytes()
-        .filter(u8::is_ascii_hexdigit)
-        .collect();
-    let bytes: Vec<u8> = digits
-        .chunks(2)
-        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
-        .collect();
+    let bytes = bytes_of(LOSSLESS_JPEG);
     assert_eq!(jpeg(&bytes), (3, true, Some(0)));
     let picture = decode(&bytes, &Request::full()).unwrap();
     for (x, y) in [(0, 0), (8, 0), (3, 5), (8, 5)] {
@@ -554,9 +623,28 @@ fn a_kind_of_tiff_that_nobody_reads_here_has_a_head_and_no_picture() {
         tiff[at..at + 2].copy_from_slice(&value.to_le_bytes());
         tiff
     };
+    // The first code of LZW from before TIFF 6.0 is 256 in 9 bits, with the lowest bit first.
+    let mut old_lzw = changed(259, 5);
+    let pixels = old_lzw.len() - 12 * 7 * 3;
+    old_lzw[pixels..pixels + 2].copy_from_slice(&[0, 1]);
+    // The entry for the direction becomes the one for the order of the bits.
+    let reversed = |packing: u8| {
+        let mut tiff = common::black_and_white_tiff(12, 7);
+        for (tag, new, value) in [(259_u16, 259_u16, packing), (274, 266, 2)] {
+            let entry = [&tag.to_le_bytes()[..], &[4, 0, 1, 0, 0, 0]].concat();
+            let at = tiff.windows(8).position(|part| part == entry).unwrap();
+            tiff[at..at + 2].copy_from_slice(&new.to_le_bytes());
+            tiff[at + 8] = value;
+        }
+        tiff
+    };
+    let (reversed_fax, reversed_bits) = (reversed(4), reversed(8));
     for (bytes, channels) in [
         (changed(262, 8), Channels::Other),
         (changed(259, 34661), Channels::Rgb),
+        (old_lzw, Channels::Rgb),
+        (reversed_fax, Channels::Gray),
+        (reversed_bits, Channels::Gray),
     ] {
         assert_eq!(info(&bytes).channels, channels);
         assert_eq!((info(&bytes).width, info(&bytes).height), (12, 7));

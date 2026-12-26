@@ -53,9 +53,14 @@ fn is_missing(source: &mut Source<'_>, format: Format, limits: &Limits) -> Resul
         }
         Format::Tiff => tiff::is_cut(source, size, limits)?,
         // An ICO has places too, but a wrong one looks like a cut file.
-        Format::Exr | Format::Farbfeld | Format::Hdr | Format::Ico | Format::Pnm | Format::Tga => {
-            false
-        }
+        Format::Avif
+        | Format::Exr
+        | Format::Farbfeld
+        | Format::Hdr
+        | Format::Heic
+        | Format::Ico
+        | Format::Pnm
+        | Format::Tga => false,
     })
 }
 

@@ -19,21 +19,38 @@ pub(crate) struct Pages {
     pub places: Vec<u64>,
     /// Whether the list ends early.
     pub has_gap: bool,
+    /// Whether the file ends directly after the last entry of its last page. Some programs write no
+    /// place of a next page there. A decoder needs one.
+    pub needs_link: bool,
 }
 
+/// The place of the next page after the last one, in both sizes.
+pub(crate) const NO_PAGE: &[u8] = &[0; 8];
+
 /// Follows the list of pages without a look at what is in them.
-pub(crate) fn pages(source: &mut Source<'_>, limits: &Limits) -> Result<Pages> {
+pub(crate) fn pages(source: &mut Source<'_>, size: u64, limits: &Limits) -> Result<Pages> {
     let mut places = Vec::new();
-    let result = follow(source, limits, &mut places);
+    let mut needs_link = false;
+    let result = follow(source, size, limits, &mut places, &mut needs_link);
     let mut has_gap = false;
     if let Err(error) = source.settle(result) {
         allow_gap(error, !places.is_empty())?;
         has_gap = true;
     }
-    Ok(Pages { places, has_gap })
+    Ok(Pages {
+        places,
+        has_gap,
+        needs_link,
+    })
 }
 
-fn follow(source: &mut Source<'_>, limits: &Limits, places: &mut Vec<u64>) -> Result<()> {
+fn follow(
+    source: &mut Source<'_>,
+    size: u64,
+    limits: &Limits,
+    places: &mut Vec<u64>,
+    needs_link: &mut bool,
+) -> Result<()> {
     let mut head = Numbers::new(source.restart())?;
     let mut seen = HashSet::new();
     let mut place = head.first()?;
@@ -52,7 +69,12 @@ fn follow(source: &mut Source<'_>, limits: &Limits, places: &mut Vec<u64>) -> Re
             });
         }
         places.push(place);
-        place = head.after(place)?;
+        let link = head.link(place)?;
+        if link == size {
+            *needs_link = true;
+            return Ok(());
+        }
+        place = head.number(link, head.size())?;
     }
     Ok(())
 }
@@ -125,15 +147,14 @@ impl<'a, 'b> Numbers<'a, 'b> {
         self.number(if self.is_big { 8 } else { 4 }, self.size())
     }
 
-    /// The place of the page after the one at `place`.
-    fn after(&mut self, place: u64) -> Result<u64> {
+    /// Where the page at `place` has the place of the next one.
+    fn link(&mut self, place: u64) -> Result<u64> {
         let (count, entry) = if self.is_big { (8, 20) } else { (2, 12) };
         let entries = self.number(place, count)?;
         let end = entries
             .checked_mul(entry)
             .and_then(|size| size.checked_add(place + count));
-        let end = end.ok_or_else(|| Error::damaged("a page has too many entries"))?;
-        self.number(end, self.size())
+        end.ok_or_else(|| Error::damaged("a page has too many entries"))
     }
 
     fn size(&self) -> u64 {
@@ -275,6 +296,39 @@ enum Form {
     Cmyk,
 }
 
+/// Refuses two kinds that the decoder reads wrong, or calls damaged.
+fn check_packing(decoder: &mut Decoder<&mut Source<'_>>) -> tiff::TiffResult<Result<()>> {
+    let packing = decoder.find_tag_unsigned::<u16>(Tag::Compression)?;
+    let fill_order = decoder.find_tag_unsigned::<u16>(Tag::FillOrder)?;
+    let is_fax = matches!(packing, Some(2..=4));
+    if fill_order == Some(2) && (is_fax || most_bits(decoder)? < 8) {
+        let what = "a TIFF with the first pixel in the lowest bit";
+        return Ok(Err(Error::not_supported(what)));
+    }
+    if packing == Some(5) {
+        let tag = match decoder.get_chunk_type() {
+            ChunkType::Strip => Tag::StripOffsets,
+            ChunkType::Tile => Tag::TileOffsets,
+        };
+        let places = decoder
+            .find_tag_unsigned_vec::<u64>(tag)?
+            .unwrap_or_default();
+        let source = decoder.inner();
+        let mut first = [0; 2];
+        // The first code of the data tells both forms apart. Without data, the decoder says so.
+        if let Some(&place) = places.first()
+            && source.seek(SeekFrom::Start(place)).is_ok()
+            && source.read_exact(&mut first).is_ok()
+            && first[0] == 0
+            && first[1] & 1 == 1
+        {
+            let what = "a TIFF with LZW in the form from before TIFF 6.0";
+            return Ok(Err(Error::not_supported(what)));
+        }
+    }
+    Ok(Ok(()))
+}
+
 struct Page {
     size: [u32; 2],
     /// `None` for a page that only the crate `image` can read, if at all.
@@ -282,8 +336,9 @@ struct Page {
     bits: u8,
 }
 
-fn page(decoder: &mut Decoder<impl Read + Seek>, limits: &Limits) -> Result<Page> {
+fn page(decoder: &mut Decoder<&mut Source<'_>>, limits: &Limits) -> Result<Page> {
     let problem = |error| tiff_error(error, limits);
+    check_packing(decoder).map_err(problem)??;
     let (width, height) = decoder.dimensions().map_err(problem)?;
     let color = decoder.colortype().map_err(problem)?;
     let form = match color {

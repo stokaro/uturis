@@ -110,7 +110,10 @@ fn open<'a>(
     format: Format,
     limits: &Limits,
 ) -> Result<impl ImageDecoder + 'a> {
-    let mut reader = ImageReader::with_format(source.restart(), format.to_image());
+    let image_format = format
+        .to_image()
+        .ok_or_else(|| Error::not_supported(format!("{format:?} pictures")))?;
+    let mut reader = ImageReader::with_format(source.restart(), image_format);
     reader.limits(image_limits(limits, 1));
     reader
         .into_decoder()
