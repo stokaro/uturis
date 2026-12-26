@@ -18,7 +18,7 @@ use crate::info::{Channels, Direction, Info, Profile, Resolution};
 use crate::pixels::{
     Decoded, Note, allow_gap, check_result, check_whole, data_error, depth, limit, rounded,
 };
-use crate::reduce::{Canvas, Channel, gray_alpha, same};
+use crate::reduce::{Alpha, Canvas, Channel, gray_alpha, same};
 use crate::{Format, Size, whole};
 use fax::Damage;
 use frame::{Facts, FrameFile, Shared};
@@ -359,16 +359,22 @@ struct Head {
     /// `None` for a page that only the crate `image` can read, if at all.
     form: Option<Form>,
     bits: u8,
+    /// For a page with alpha.
+    alpha: Alpha,
     /// How many colors are stored alone, each in strips or tiles of its own.
     planes: Option<u16>,
     /// The bytes of a strip or tile of all these colors together.
     plane_bytes: u64,
 }
 
-/// Whether the first number after the colors of a pixel is alpha.
-fn has_alpha(decoder: &mut PageDecoder<'_, '_>) -> tiff::TiffResult<bool> {
+/// What the first number after the colors of a pixel is, if it is alpha.
+fn alpha(decoder: &mut PageDecoder<'_, '_>) -> tiff::TiffResult<Option<Alpha>> {
     let extra = decoder.find_tag_unsigned_vec::<u16>(Tag::ExtraSamples)?;
-    Ok(matches!(extra.unwrap_or_default().first(), Some(1 | 2)))
+    Ok(match extra.unwrap_or_default().first() {
+        Some(1) => Some(Alpha::Multiplied),
+        Some(2) => Some(Alpha::Straight),
+        _ => None,
+    })
 }
 
 fn read_head(page: &Page<'_, '_>) -> Result<Head> {
@@ -378,6 +384,7 @@ fn read_head(page: &Page<'_, '_>) -> Result<Head> {
     check_row(&mut decoder, limits)?;
     let (width, height) = decoder.dimensions().map_err(problem)?;
     let color = decoder.colortype().map_err(problem)?;
+    let alpha = alpha(&mut decoder).map_err(problem)?;
     let form = match color {
         ColorType::Gray(bits @ (1 | 2 | 4 | 8)) if facts.is_palette => {
             Some(Form::Palette(palette(&mut decoder, limits)?, bits))
@@ -394,7 +401,7 @@ fn read_head(page: &Page<'_, '_>) -> Result<Head> {
         ColorType::Multiband {
             bit_depth: 8 | 16,
             num_samples: 2,
-        } if has_alpha(&mut decoder).map_err(problem)? => Some(Form::GrayAlpha),
+        } if alpha.is_some() => Some(Form::GrayAlpha),
         // Two values, and nobody knows what the second one is.
         ColorType::Multiband { .. } => return Err(rare_colors()),
         ColorType::RGB(8 | 16) => Some(Form::Rgb),
@@ -422,6 +429,8 @@ fn read_head(page: &Page<'_, '_>) -> Result<Head> {
         size: [width, height],
         form,
         bits: color.bit_depth(),
+        // Without the entry, a fourth number is alpha, and nothing says that the colors are multiplied.
+        alpha: alpha.unwrap_or(Alpha::Straight),
         planes: is_planar.then_some(color.num_samples()),
         plane_bytes,
     })
@@ -459,7 +468,7 @@ pub(crate) fn decode(
             return Err(rare_colors());
         }
         let stop = page.source.borrow().stop();
-        let decoded = whole::decode_tiff(page.file(None)?, size, limits, stop);
+        let decoded = whole::decode_tiff(page.file(None)?, head.alpha, size, limits, stop);
         return match page.settle(decoded) {
             Err(Error::Limit { .. }) if !matches!(size, Size::Full) => Err(not_in_parts()),
             decoded => decoded,
@@ -467,31 +476,49 @@ pub(crate) fn decode(
     };
     let [width, height] = head.size.map(u64::from);
     let bytes = width * height * form.channels();
-    let is_deep = head.keeps_deep_alpha(form, size, limits);
-    // Two steps are better than one if there is enough memory: the average of a small result is the
-    // same as that of the other formats. But the first step rounds to 8 bits.
+    // A picture that is in memory as a whole gets smaller in less time. But it has 8 bits and colors
+    // that are not multiplied with alpha, so they are rounded before the average.
     let size = match check_whole(head.size, bytes, limits) {
-        Ok(()) if !is_deep => Size::Full,
+        Ok(()) if !head.is_exact_in_parts(form, size, limits) => Size::Full,
         _ => size,
     };
+    let is_deep = head.keeps_deep_alpha(form, size, limits);
     let decoded = read_parts(&page, &head, form, size, is_deep, may_have_gaps);
     page.settle(decoded)
 }
 
 impl Head {
-    /// Whether the numbers of 16 bits stay until the averages. A color that is almost transparent
-    /// has its exact weight only then. It needs more memory, so a picture with a large strip or a
-    /// large result can lose it.
-    fn keeps_deep_alpha(&self, form: &Form, size: Size, limits: &Limits) -> bool {
-        let is_small = size.side() < self.size[0].max(self.size[1]);
-        if !is_small || form.channels() != 4 || self.bits != 16 {
+    /// Whether a page with alpha has better averages if it gets smaller while it is read, and there
+    /// is enough memory for that.
+    fn is_exact_in_parts(&self, form: &Form, size: Size, limits: &Limits) -> bool {
+        if form.channels() != 4 || size.side() >= self.size[0].max(self.size[1]) {
             return false;
         }
-        let sums = Canvas::<4, u16>::sum_bytes(self.size, size.side());
+        let sums = Canvas::<4, u8>::sum_bytes(self.size, size.side());
+        match self.bits {
+            16 => self.keeps_deep_alpha(form, size, limits),
+            _ => self.alpha == Alpha::Multiplied && sums <= limits.decoder_bytes,
+        }
+    }
+
+    /// Whether the numbers of 16 bits stay until they are divided by alpha or added up. A color that
+    /// is almost transparent is exact only then. It needs more memory, so a picture with a large
+    /// strip or a large result can lose it.
+    fn keeps_deep_alpha(&self, form: &Form, size: Size, limits: &Limits) -> bool {
+        if form.channels() != 4 || self.bits != 16 {
+            return false;
+        }
+        let is_small = size.side() < self.size[0].max(self.size[1]);
+        let result = match (is_small, self.alpha) {
+            (true, _) => Canvas::<4, u16>::sum_bytes(self.size, size.side()),
+            (false, Alpha::Multiplied) => self.size.map(u64::from).iter().product::<u64>() * 4,
+            // Its numbers are only rounded.
+            (false, Alpha::Straight) => return false,
+        };
         // One color is in memory twice, while it goes to the others.
         let planes = self.plane_bytes + self.plane_bytes / 4;
         let most = limits.decoder_bytes;
-        sums <= most && sums.saturating_add(planes) <= most.saturating_mul(2)
+        result <= most && result.saturating_add(planes) <= most.saturating_mul(2)
     }
 }
 
@@ -553,7 +580,11 @@ fn read_parts(
     // The readers of a row differ only in the form of its pixels.
     macro_rules! draw {
         ($channels:literal, $pixels:expr) => {{
-            let mut canvas = Canvas::<$channels, _>::new(head.size, size.side(), limits, stop)?;
+            let canvas = Canvas::<$channels, _>::new(head.size, size.side(), limits, stop)?;
+            let mut canvas = match $channels {
+                4 => canvas.with_alpha(head.alpha),
+                _ => canvas,
+            };
             parts.each_row(|at, columns, row| {
                 canvas.add(at, 1, $pixels(row).take(columns as usize));
             })?;
@@ -567,8 +598,12 @@ fn read_parts(
             draw!(1, |row| few(row, *bits).map(|value| [value * step]))
         }
         Form::Gray => draw!(1, same::<1, u8>),
-        Form::GrayAlpha if facts.is_negative && is_deep => draw!(4, negative_gray_alpha::<u16>),
-        Form::GrayAlpha if facts.is_negative => draw!(4, negative_gray_alpha::<u8>),
+        Form::GrayAlpha if facts.is_negative && is_deep => {
+            draw!(4, |row| negative_gray_alpha::<u16>(row, head.alpha))
+        }
+        Form::GrayAlpha if facts.is_negative => {
+            draw!(4, |row| negative_gray_alpha::<u8>(row, head.alpha))
+        }
         Form::GrayAlpha if is_deep => draw!(4, gray_alpha::<u16>),
         Form::GrayAlpha => draw!(4, gray_alpha::<u8>),
         Form::Rgb => draw!(3, same::<3, u8>),
@@ -590,6 +625,8 @@ fn read_parts(
     notes.extend(lost_lines(&facts, head.size[1], may_have_gaps)?);
     Ok(Decoded {
         image,
+        // The canvas gives colors that are not multiplied.
+        alpha: Alpha::Straight,
         direction,
         notes,
     })
@@ -631,6 +668,8 @@ fn lost_lines(facts: &Facts, height: u32, may_have_gaps: bool) -> Result<Vec<Not
 trait FromFile: Channel + Default {
     fn from_bytes(samples: Vec<u8>) -> Vec<Self>;
     fn from_deep(samples: Vec<u16>) -> Vec<Self>;
+    /// How far the number is below this one, or 0 if it is not.
+    fn below(self, highest: Self) -> Self;
 }
 
 impl FromFile for u8 {
@@ -640,6 +679,10 @@ impl FromFile for u8 {
 
     fn from_deep(samples: Vec<u16>) -> Vec<Self> {
         samples.iter().map(|sample| rounded(*sample)).collect()
+    }
+
+    fn below(self, highest: Self) -> Self {
+        highest.saturating_sub(self)
     }
 }
 
@@ -653,6 +696,10 @@ impl FromFile for u16 {
 
     fn from_deep(samples: Vec<u16>) -> Vec<Self> {
         samples
+    }
+
+    fn below(self, highest: Self) -> Self {
+        highest.saturating_sub(self)
     }
 }
 
@@ -780,12 +827,19 @@ fn few(row: &[u8], bits: u8) -> impl Iterator<Item = u8> + '_ {
     })
 }
 
-/// Gray where the highest number is black, with alpha, as RGBA.
-fn negative_gray_alpha<S>(row: &[S]) -> impl Iterator<Item = [S; 4]> + '_
+/// Gray where the highest number is black, with alpha, as RGBA. If the numbers are multiplied, alpha
+/// is the highest one that a pixel can have.
+fn negative_gray_alpha<S>(row: &[S], kind: Alpha) -> impl Iterator<Item = [S; 4]> + '_
 where
-    S: Copy + Not<Output = S>,
+    S: FromFile + Not<Output = S>,
 {
-    gray_alpha(row).map(|[red, green, blue, alpha]| [!red, !green, !blue, alpha])
+    gray_alpha(row).map(move |[gray, _, _, alpha]| {
+        let gray = match kind {
+            Alpha::Straight => !gray,
+            Alpha::Multiplied => gray.below(alpha),
+        };
+        [gray, gray, gray, alpha]
+    })
 }
 
 /// The conversion the image crate uses for a TIFF it decodes whole.
@@ -1195,8 +1249,16 @@ mod tests {
             let DynamicImage::ImageRgba8(image) = decoded.image else {
                 panic!("{:?}", decoded.image.color());
             };
-            for (found, [gray, _, _, alpha]) in image.pixels().zip(pixels()) {
-                assert_eq!(found.0, [gray, gray, gray, alpha]);
+            for (found, [gray, _, _, opacity]) in image.pixels().zip(pixels()) {
+                let gray = match (alpha, opacity) {
+                    (1, 0) => 0,
+                    // The number of the file is the color times alpha.
+                    (1, _) => (f32::from(gray) * 255.0 / f32::from(opacity))
+                        .round()
+                        .min(255.0) as u8,
+                    _ => gray,
+                };
+                assert_eq!(found.0, [gray, gray, gray, opacity]);
             }
             // The second number can be something else.
             let error = tiff(&entries[..7]).err();
@@ -1296,24 +1358,43 @@ mod tests {
         assert_eq!(picture.pixels.as_bytes(), [78, 1, 128, 0]);
 
         let limits = Limits::default();
-        let head = |bits, planes: Option<u16>| Head {
+        let head = |bits, alpha, planes: Option<u16>| Head {
             size: [3540, 3540],
             form: Some(Form::Rgba),
             bits,
+            alpha,
             planes,
-            plane_bytes: planes.map_or(0, |_| 3540 * 3540 * 8),
+            plane_bytes: planes.map_or(0, |_| 3540 * 3540 * u64::from(bits / 2)),
         };
+        use Alpha::{Multiplied, Straight};
+        // Whether 16 bits stay, and whether the picture gets smaller while it is read.
         for (head, form, side, wanted) in [
-            (head(16, None), Form::Rgba, 2500, true),
-            (head(16, None), Form::Rgba, 2600, false),
-            (head(16, Some(4)), Form::Rgba, 2048, true),
-            (head(16, Some(4)), Form::Rgba, 2500, false),
-            (head(16, None), Form::Rgba, 3540, false),
-            (head(8, None), Form::Rgba, 2048, false),
-            (head(16, None), Form::Rgb, 2048, false),
+            (head(16, Straight, None), Form::Rgba, 2500, [true; 2]),
+            (head(16, Straight, None), Form::Rgba, 2600, [false; 2]),
+            (head(16, Straight, Some(4)), Form::Rgba, 2048, [true; 2]),
+            (head(16, Straight, Some(4)), Form::Rgba, 2500, [false; 2]),
+            (head(16, Straight, None), Form::Rgba, 3540, [false; 2]),
+            (head(8, Straight, None), Form::Rgba, 2048, [false; 2]),
+            (head(16, Straight, None), Form::Rgb, 2048, [false; 2]),
+            (head(16, Multiplied, None), Form::Rgba, 2048, [true; 2]),
+            (head(16, Multiplied, None), Form::Rgba, 3540, [true, false]),
+            (
+                head(16, Multiplied, Some(4)),
+                Form::Rgba,
+                3540,
+                [true, false],
+            ),
+            (head(8, Multiplied, None), Form::Rgba, 2500, [false, true]),
+            (head(8, Multiplied, None), Form::Rgba, 2600, [false; 2]),
+            (head(8, Multiplied, None), Form::Rgba, 3540, [false; 2]),
         ] {
-            let is_deep = head.keeps_deep_alpha(&form, Size::Within(side), &limits);
-            assert_eq!(is_deep, wanted, "{form:?} within {side}, {:?}", head.planes);
+            let size = Size::Within(side);
+            let found = [
+                head.keeps_deep_alpha(&form, size, &limits),
+                head.is_exact_in_parts(&form, size, &limits),
+            ];
+            let Head { bits, alpha, .. } = head;
+            assert_eq!(found, wanted, "{form:?} {bits} {alpha:?} within {side}");
         }
     }
 

@@ -399,6 +399,89 @@ pub fn noise(x: u32, y: u32) -> u8 {
     (mixed >> 24) as u8
 }
 
+/// A TIFF that is not packed, with these entries and one strip for all rows. If each color is stored
+/// alone, there is a strip for each of them.
+pub fn raw_tiff([width, height]: [u32; 2], entries: &[(u16, u32)], strips: &[Vec<u8>]) -> Vec<u8> {
+    let count = strips.len() as u32;
+    let mut entries: Vec<(u16, u32, u32)> = entries
+        .iter()
+        .map(|(tag, value)| (*tag, 1, *value))
+        .collect();
+    entries.extend([(256, 1, width), (257, 1, height), (278, 1, height)]);
+    // Head, list, places and lengths of the strips, and then the strips.
+    let lists = 8 + 2 + (entries.len() as u32 + 2) * 12 + 4;
+    let mut place = lists + count * 8;
+    let mut numbers = Vec::new();
+    for strip in strips {
+        numbers.push(place);
+        place += strip.len() as u32;
+    }
+    numbers.extend(strips.iter().map(|strip| strip.len() as u32));
+    let (places, lengths) = match count {
+        1 => (numbers[0], numbers[1]),
+        _ => (lists, lists + count * 4),
+    };
+    entries.extend([(273, count, places), (279, count, lengths)]);
+    entries.sort_unstable();
+    let mut bytes = b"II*\0\x08\0\0\0".to_vec();
+    bytes.extend((entries.len() as u16).to_le_bytes());
+    for (tag, count, value) in entries {
+        bytes.extend(tag.to_le_bytes());
+        // The decoder wants a short number for the kind of a number that is no color.
+        bytes.extend([if tag == 338 { 3 } else { 4 }, 0]);
+        bytes.extend(count.to_le_bytes());
+        bytes.extend(value.to_le_bytes());
+    }
+    bytes.extend([0; 4]);
+    bytes.extend(numbers.into_iter().flat_map(u32::to_le_bytes));
+    bytes.extend(strips.concat());
+    bytes
+}
+
+/// The rounded size of a smaller picture.
+pub fn small_size([width, height]: [u32; 2], side: u32) -> [u32; 2] {
+    let longest = f64::from(width.max(height));
+    [width, height].map(|length| {
+        let length = f64::from(length) * f64::from(side) / longest;
+        (length.round() as u32).max(1)
+    })
+}
+
+/// The sums of the numbers at each place of a smaller picture. The last sum is that of the pixels.
+pub fn sums<const N: usize>(
+    [width, height]: [u32; 2],
+    side: u32,
+    numbers: impl Fn(u32, u32) -> [u128; N],
+) -> Vec<([u128; N], u128)> {
+    let small = small_size([width, height], side);
+    let mut sums = vec![([0; N], 0); (small[0] * small[1]) as usize];
+    for y in 0..height {
+        for x in 0..width {
+            let place = y * small[1] / height * small[0] + x * small[0] / width;
+            let (sums, count) = &mut sums[place as usize];
+            for (sum, number) in sums.iter_mut().zip(numbers(x, y)) {
+                *sum += number;
+            }
+            *count += 1;
+        }
+    }
+    sums
+}
+
+/// Limits that a picture of this size is over, so that it is made smaller while it is read.
+pub fn in_parts([width, height]: [u32; 2]) -> Limits {
+    let mut limits = Limits::default();
+    limits.pixels = u64::from(width * height) - 1;
+    limits
+}
+
+/// A picture that is stored like this, after a program turned it.
+pub fn turned(stored: impl Into<DynamicImage>, number: u16) -> DynamicImage {
+    let mut image = stored.into();
+    image.apply_orientation(image::metadata::Orientation::from_exif(number as u8).unwrap());
+    image
+}
+
 /// A TIFF in RGB whose one strip has all rows.
 pub fn one_strip_tiff(width: u32, height: u32) -> Vec<u8> {
     let mut stream = ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
