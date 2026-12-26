@@ -94,11 +94,13 @@ fn a_png_and_a_tiff_that_are_too_large_to_decode_whole_are_reduced() {
         .write_image::<tiff::encoder::colortype::RGBA16>(width, height, &image)
         .unwrap();
     let tiff = tiff.into_inner();
-    let picture = decode(&tiff, &Request::within(2048)).unwrap();
+    // A TIFF is never in memory with more than 8 bits, so only a smaller limit is too small for it.
+    let mut limits = Limits::default();
+    limits.decoder_bytes /= 2;
+    let picture = decode_with(&tiff, &Request::within(2048), &limits).unwrap();
     assert_eq!(size(&picture), (2048, 158));
     assert_eq!(at(&picture, 0, 0), [220, 0, 0, 255]);
     assert_eq!(at(&picture, 2047, 157), [0, 0, 220, 255]);
-    // The result has a half of the bytes, so the full size works too.
     let full = decode(&tiff, &Request::full()).unwrap();
     assert_eq!(size(&full), (width, height));
     assert_eq!(at(&full, 12_999, 499), [220, 0, 0, 255]);
@@ -282,7 +284,7 @@ fn a_file_with_very_long_rows_or_lists_is_refused() {
                 error,
                 Some(Error::Limit {
                     kind: LimitKind::DecoderBytes,
-                    needed: Some(112_000_000),
+                    needed: Some(128_000_000),
                     ..
                 })
             ),

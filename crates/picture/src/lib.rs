@@ -13,7 +13,7 @@
 //! | --- | --- | --- | --- |
 //! | JPEG | yes | 1 | shown, also if it is damaged |
 //! | PNG | yes | all of an APNG | shown, also if it is damaged, but not if it is interlaced |
-//! | TIFF | yes, except 32 bits and colors that are stored alone | all pages | the strips and tiles that are complete |
+//! | TIFF | yes, except 32 bits | all pages | the strips and tiles that are complete, and the good lines of a fax of group 3 |
 //! | GIF, WebP | no | all | an error |
 //! | BMP, DDS, Farbfeld, HDR, PNM, QOI, TGA | no | 1 | an error |
 //! | OpenEXR | no | 1, the first layer with RGB | an error |
@@ -22,12 +22,17 @@
 //! A frame of an animation is the whole picture at that moment. To show one, the crate decodes all
 //! frames before it. The first frame of a PNG is the picture that programs without animations show.
 //!
-//! JPEG with 12 bits, arithmetic coding or several sizes is not supported. The same is true for TIFF
-//! with palettes, Lab, 2 or 4 bits, fax group 3, JBIG, the first pixel in the lowest bit, LZW in the
-//! form from before TIFF 6.0, or a fax with more than 65,535 rows in one strip, and for DDS with
-//! sides that are no multiple of 4. HEIC and AVIF are known formats, and not read. More kinds of
-//! TIFF and HEIC are planned. SVG is planned as a function of its own, because an SVG has no size in
-//! pixels and needs fonts.
+//! A TIFF can be a BigTIFF, and it can have both orders of bytes and of bits, palettes, 1 to 16 bits
+//! for a value, and each color stored alone. Its pixels can be packed with fax group 3 and 4, LZW
+//! (also in the form from before TIFF 6.0), Deflate, JPEG, PackBits, LZMA, Zstandard, or the
+//! compression 32771, which is a fax too.
+//!
+//! JPEG with 12 bits, arithmetic coding or several sizes is not supported. The same is true for
+//! TIFF with Lab, JBIG, JPEG 2000 or WebP, with 32 bits in tiles for each color alone, with fewer
+//! pixels for the colors than for the brightness if each is stored alone, or with a fax of group 4
+//! that has more than 65,535 rows in one strip. It is also true for DDS with sides that are no
+//! multiple of 4. HEIC and AVIF are known formats, and not read. HEIC is planned. SVG is planned as
+//! a function of its own, because an SVG has no size in pixels and needs fonts.
 //!
 //! # Cut and damaged files
 //!
@@ -36,6 +41,12 @@
 //! for JPEG, and for PNG and TIFF white, or transparent pixels if there is alpha. It says how many
 //! rows are missing if the file is cut, and for a TIFF. In a damaged JPEG or PNG, rows that are shown
 //! can be wrong too, so there is no number.
+//!
+//! A fax of group 3 can lose lines in two ways, and each has a note of its own. A damaged line shows
+//! the line above it, as fax machines do it. Lines that are not there are white, or black in a file
+//! that counts its colors the other way around. If a tenth of the lines or less is left, the page is
+//! an error. A fax has no checksum, so a wrong bit can also give a wrong line without a note,
+//! mostly if lines depend on the one above.
 //!
 //! [`Error::EndMissing`] and [`Gap::EndMissing`] need a sure sign, so that a complete file with one
 //! wrong byte is never called cut:
@@ -58,16 +69,18 @@
 //!   JPEG, PNG or TIFF can still give a small result, and there is no limit for how large it is. A
 //!   program that wants to refuse it compares [`Info`] with a number of its own.
 //! - [`Limits::decoder_bytes`] counts for the pixels as the file has them: the whole picture, or a
-//!   row, strip or tile. The averages for a small result have the same limit.
+//!   row, strip or tile. The averages for a small result have the same limit. If a TIFF stores each
+//!   color alone, the strips of all colors count together. A strip of a fax of group 3 has to be in
+//!   memory as it is packed, so it counts too, and the error has the bytes that it needs.
 //!
 //! The pixels are not all of the memory. The readers of JPEG, PNG and TIFF need up to twice
 //! [`Limits::decoder_bytes`], and refuse a file that needs more, such as a PNG with very long rows. A
-//! result that has to be turned is there twice for a moment. This is how far the process grew in our
-//! measurements:
+//! TIFF with LZMA or Zstandard can need two and a half times as much. A result that has to be turned
+//! is there twice for a moment. This is how far the process grew in our measurements:
 //!
 //! | Picture | Result | Memory |
 //! | --- | --- | --- |
-//! | JPEG, PNG and TIFF with 100 megapixels in RGB | within 2048 | 54 to 61 MiB |
+//! | JPEG, PNG and TIFF with 100 megapixels in RGB | within 2048 | 54 to 62 MiB |
 //! | PNG with 900 megapixels in black and white | within 2048 | 20 MiB |
 //! | PNG with the longest rows, TIFF with the largest strip | within 2048 | 91 and 122 MiB |
 //! | JPEG, PNG and TIFF with 25 megapixels in RGB | full size | 73 MiB |
