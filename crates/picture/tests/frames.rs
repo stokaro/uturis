@@ -2,7 +2,7 @@
 
 mod common;
 
-use std::io::Cursor;
+use std::io::{self, Cursor, Read, Seek, SeekFrom};
 
 use common::{at, open, pages, rgba, size};
 use image::{DynamicImage, Rgba, RgbaImage};
@@ -57,8 +57,22 @@ fn apng(has_own_still: bool) -> Vec<u8> {
     bytes
 }
 
-/// An animation out of lossless pictures.
+/// An animation out of lossless pictures. Each frame takes the place of what was there.
 fn webp() -> Vec<u8> {
+    let part = |color, area| Part {
+        color,
+        area,
+        is_mixed: false,
+        is_cleared: false,
+    };
+    webp_of(&[
+        part(RED, [0, 0, 12, 8]),
+        part(GREEN, [2, 2, 4, 4]),
+        part(BLUE, [0, 0, 12, 8]),
+    ])
+}
+
+fn webp_of(parts: &[Part]) -> Vec<u8> {
     let chunk = |name: &[u8; 4], content: &[u8]| {
         let mut chunk = [name, &(content.len() as u32).to_le_bytes()[..], content].concat();
         chunk.resize(chunk.len().next_multiple_of(2), 0);
@@ -67,18 +81,16 @@ fn webp() -> Vec<u8> {
     let number = |value: u32| value.to_le_bytes()[..3].to_vec();
     let mut content = b"WEBP".to_vec();
     let size = [number(11), number(7)].concat();
-    content.extend(chunk(b"VP8X", &[&[2, 0, 0, 0][..], &size].concat()));
+    // An animation with alpha.
+    content.extend(chunk(b"VP8X", &[&[0x12, 0, 0, 0][..], &size].concat()));
     content.extend(chunk(b"ANIM", &[0; 6]));
-    for (color, [x, y, width, height]) in [
-        (RED, [0, 0, 12, 8]),
-        (GREEN, [2, 2, 4, 4]),
-        (BLUE, [0, 0, 12, 8]),
-    ] {
-        let still = DynamicImage::from(RgbaImage::from_pixel(width, height, Rgba(color)));
+    for part in parts {
+        let [x, y, width, height] = part.area;
+        let still = DynamicImage::from(RgbaImage::from_pixel(width, height, Rgba(part.color)));
         let still = common::encode(&still, image::ImageFormat::WebP);
         let head = [x / 2, y / 2, width - 1, height - 1, 100].map(number);
-        // 2 stands for a frame that is not blended with the one before it.
-        let frame = [&head.concat(), &[2][..], &still[12..]].concat();
+        let flags = u8::from(!part.is_mixed) << 1 | u8::from(part.is_cleared);
+        let frame = [&head.concat(), &[flags][..], &still[12..]].concat();
         content.extend(chunk(b"ANMF", &frame));
     }
     [b"RIFF", &(content.len() as u32).to_le_bytes()[..], &content].concat()
@@ -148,6 +160,169 @@ fn a_cut_animation_has_the_frames_before_the_cut() {
     for frame in 2..file.frames() {
         let error = file.decode(&Request::full().of_frame(frame), &Stop::new());
         assert!(matches!(error, Err(Error::EndMissing)), "{error:?}");
+    }
+}
+
+/// Has a limit for the bytes that it gives, and then an error of its own.
+struct Tired(Cursor<Vec<u8>>, usize);
+
+impl Read for Tired {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        let count = bytes.len().min(16).min(self.1);
+        if count == 0 {
+            return Err(io::Error::other("the archive is closed"));
+        }
+        self.1 -= count;
+        self.0.read(&mut bytes[..count])
+    }
+}
+
+impl Seek for Tired {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        self.0.seek(to)
+    }
+}
+
+#[test]
+fn a_read_that_fails_in_a_later_frame_comes_back_unchanged() {
+    for bytes in [gif(), apng(false), webp(), pages(&[(9, 9, 1, 1); 3])] {
+        let mut failures = 0;
+        for reads in (32..bytes.len() * 8).step_by(48) {
+            let input = Tired(Cursor::new(bytes.clone()), reads);
+            let stop = Stop::new();
+            let picture = PictureFile::open(input, None, &Limits::default(), &stop)
+                .and_then(|mut file| file.decode(&Request::full().of_frame(2), &stop));
+            if let Err(error) = picture {
+                let Error::Read(error) = error else {
+                    panic!("{reads}: {error:?}");
+                };
+                assert_eq!(error.to_string(), "the archive is closed", "{reads}");
+                failures += 1;
+            }
+        }
+        assert!(failures > 5, "{failures}");
+    }
+}
+
+#[test]
+fn a_cut_apng_has_only_the_frames_that_are_there() {
+    for has_own_still in [false, true] {
+        let bytes = apng(has_own_still);
+        let still = u32::from(has_own_still);
+        let heads: Vec<usize> = (0..bytes.len() - 4)
+            .filter(|place| &bytes[*place..place + 4] == b"fcTL")
+            .collect();
+        assert_eq!(heads.len(), 3);
+        // Before the head of the last frame.
+        let cut = &bytes[..heads[2] - 4];
+        let mut file = open(cut).unwrap();
+        assert_eq!(file.frames(), 2 + still);
+        assert_eq!(file.frames_gap(), Some(Gap::EndMissing));
+        let request = Request::full().of_frame(1 + still);
+        let picture = file.decode(&request, &Stop::new()).unwrap();
+        assert_eq!(at(&picture, 3, 3), GREEN);
+        assert_eq!(open(&bytes).unwrap().frames_gap(), None);
+
+        // The head names more frames than there are, and the file has its end.
+        let mut wrong = bytes.clone();
+        let control = wrong.windows(4).position(|name| name == b"acTL").unwrap();
+        wrong[control + 7] = 9;
+        let checksum = flate2::Crc::new();
+        let checksum = {
+            let mut sum = checksum;
+            sum.update(&wrong[control..control + 12]);
+            sum.sum()
+        };
+        wrong[control + 12..control + 16].copy_from_slice(&checksum.to_be_bytes());
+        let file = open(&wrong).unwrap();
+        assert_eq!(
+            (file.frames(), file.frames_gap()),
+            (3 + still, Some(Gap::Damaged))
+        );
+    }
+}
+
+/// One frame of an animated WebP: its color, its place and size, whether it is mixed with what is
+/// there, and whether its place is cleared after it was shown.
+#[derive(Clone, Copy, Debug)]
+struct Part {
+    color: [u8; 4],
+    area: [u32; 4],
+    is_mixed: bool,
+    is_cleared: bool,
+}
+
+/// What a viewer shows after each frame.
+fn shown(parts: &[Part]) -> Vec<RgbaImage> {
+    let mut canvas = RgbaImage::new(12, 8);
+    let mut frames = Vec::new();
+    for part in parts {
+        let [left, top, width, height] = part.area;
+        let places = || (top..top + height).flat_map(|y| (left..left + width).map(move |x| (x, y)));
+        for (x, y) in places() {
+            let old = canvas.get_pixel(x, y).0.map(f64::from);
+            let new = part.color.map(f64::from);
+            let (over, under) = (new[3] / 255.0, old[3] / 255.0 * (1.0 - new[3] / 255.0));
+            let alpha = over + under;
+            let mix = |index: usize| {
+                let sum = new[index] * over + old[index] * under;
+                if alpha > 0.0 {
+                    (sum / alpha).round() as u8
+                } else {
+                    0
+                }
+            };
+            let mixed = [mix(0), mix(1), mix(2), (alpha * 255.0).round() as u8];
+            let pixel = if part.is_mixed { mixed } else { part.color };
+            canvas.put_pixel(x, y, Rgba(pixel));
+        }
+        frames.push(canvas.clone());
+        if part.is_cleared {
+            for (x, y) in places() {
+                canvas.put_pixel(x, y, Rgba([0; 4]));
+            }
+        }
+    }
+    frames
+}
+
+#[test]
+fn a_frame_of_a_webp_is_cleared_if_the_file_says_so() {
+    let half = [0, 200, 100, 128];
+    for flags in 0..64 {
+        let part = |index: u32, color, area| Part {
+            color,
+            area,
+            is_mixed: flags >> index & 1 == 1,
+            is_cleared: flags >> (index + 3) & 1 == 1,
+        };
+        let parts = [
+            part(0, RED, [0, 0, 6, 4]),
+            part(1, half, [4, 2, 6, 4]),
+            part(2, BLUE, [2, 4, 4, 4]),
+        ];
+        // The last frame shows what is left of the others.
+        let last = Part {
+            is_mixed: true,
+            ..part(0, half, [0, 0, 2, 2])
+        };
+        let parts = [parts[0], parts[1], parts[2], last];
+        let bytes = webp_of(&parts);
+        let mut file = open(&bytes).unwrap();
+        for (frame, wanted) in (0..).zip(shown(&parts)) {
+            let request = Request::full().of_frame(frame);
+            let picture = file.decode(&request, &Stop::new()).unwrap();
+            for (x, y, wanted) in wanted.enumerate_pixels() {
+                let found = at(&picture, x, y);
+                // A pixel without alpha has no color.
+                let is_same =
+                    found[3] == 0 && wanted[3] == 0 || common::is_near(found, wanted.0, 2);
+                assert!(
+                    is_same,
+                    "{flags:b}, frame {frame}, {x} {y}: {found:?} and not {wanted:?}"
+                );
+            }
+        }
     }
 }
 

@@ -86,6 +86,28 @@ fn dxt1_dds_uses_the_built_in_decoder() {
 }
 
 #[test]
+fn good_files_of_a_kind_that_nobody_reads_here_are_not_called_damaged() {
+    // Sides that are no multiple of 4.
+    let mut dds = common::dds();
+    dds[12] = 43;
+    dds[16] = 61;
+    // A fax of white rows. Each one has one bit, and the end has twelve bits twice.
+    let fax = |rows: u32| {
+        let mut data = vec![0xff; rows as usize / 8];
+        data.extend([0, 0x10, 0x01]);
+        common::fax_tiff(8, rows, data)
+    };
+    assert!(decode(&fax(60_000), &Request::within(8)).is_ok());
+    for (name, bytes) in [("DDS", dds), ("fax", fax(70_000))] {
+        let error = decode(&bytes, &Request::within(8)).err();
+        assert!(
+            matches!(error, Some(Error::NotSupported { .. })),
+            "{name}: {error:?}"
+        );
+    }
+}
+
+#[test]
 fn the_content_decides_the_format_and_only_tga_needs_a_hint() {
     for sample in common::samples() {
         let head = &sample.bytes[..sample.bytes.len().min(Format::HEAD)];
@@ -592,6 +614,31 @@ fn crc(bytes: &[u8]) -> u32 {
     let mut crc = flate2::Crc::new();
     crc.update(bytes);
     crc.sum()
+}
+
+/// The average of one color is that color.
+#[test]
+fn a_smaller_picture_keeps_its_colors_in_each_kind_of_number() {
+    let flat = image::Rgba32FImage::from_pixel(90, 60, image::Rgba([0.2, 0.4, 0.6, 1.0]));
+    let flat = DynamicImage::from(flat);
+    let files = [
+        (ImageFormat::OpenExr, flat.clone()),
+        (ImageFormat::Hdr, DynamicImage::from(flat.to_rgb32f())),
+        (ImageFormat::Farbfeld, DynamicImage::from(flat.to_rgba16())),
+        (ImageFormat::Png, DynamicImage::from(flat.to_rgb16())),
+        (ImageFormat::Bmp, DynamicImage::from(flat.to_rgb8())),
+    ];
+    for (format, image) in files {
+        for side in [90, 40, 7] {
+            let picture = decode(&encode(&image, format), &Request::within(side)).unwrap();
+            for found in rgba(&picture) {
+                assert!(
+                    is_near(found, [51, 102, 153, 255], 2),
+                    "{format:?} {side}: {found:?}"
+                );
+            }
+        }
+    }
 }
 
 #[test]

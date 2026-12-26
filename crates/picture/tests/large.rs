@@ -82,7 +82,7 @@ fn a_png_and_a_tiff_that_are_too_large_to_decode_whole_are_reduced() {
     let [width, height] = [13_000, 1_000];
     let bytes = u64::from(width * height) * 8;
     assert!(bytes > Limits::default().decoder_bytes);
-    let [red, blue] = [[220 << 8, 0, 0, u16::MAX], [0, 0, 220 << 8, u16::MAX]];
+    let [red, blue] = [[220 * 257, 0, 0, u16::MAX], [0, 0, 220 * 257, u16::MAX]];
     let image: ImageBuffer<Rgba<u16>, _> = ImageBuffer::from_fn(width, height, |_, y| {
         Rgba(if y < height / 2 { red } else { blue })
     });
@@ -95,9 +95,9 @@ fn a_png_and_a_tiff_that_are_too_large_to_decode_whole_are_reduced() {
         .unwrap();
     let tiff = tiff.into_inner();
     let picture = decode(&tiff, &Request::within(2048)).unwrap();
-    assert_eq!(size(&picture), (2048, 157));
+    assert_eq!(size(&picture), (2048, 158));
     assert_eq!(at(&picture, 0, 0), [220, 0, 0, 255]);
-    assert_eq!(at(&picture, 2047, 156), [0, 0, 220, 255]);
+    assert_eq!(at(&picture, 2047, 157), [0, 0, 220, 255]);
     // The result has a half of the bytes, so the full size works too.
     let full = decode(&tiff, &Request::full()).unwrap();
     assert_eq!(size(&full), (width, height));
@@ -107,7 +107,7 @@ fn a_png_and_a_tiff_that_are_too_large_to_decode_whole_are_reduced() {
     let exif = common::exif(6, 0);
     let png = common::png_with_exif(&DynamicImage::ImageRgba16(image), &exif);
     let picture = decode(&png, &Request::within(2048)).unwrap();
-    assert_eq!(size(&picture), (157, 2048), "turned as its EXIF says");
+    assert_eq!(size(&picture), (158, 2048), "turned as its EXIF says");
     assert_eq!(at(&picture, 2, 1024), [0, 0, 220, 255]);
     assert_eq!(at(&picture, 154, 1024), [220, 0, 0, 255]);
 }
@@ -222,6 +222,75 @@ fn a_picture_at_its_own_size_is_never_made_larger() {
     let bytes = encode(&picture(30, 20), ImageFormat::Png);
     let picture = decode(&bytes, &Request::within(2048)).unwrap();
     assert_eq!(size(&picture), (30, 20));
+}
+
+/// Two ways lead to a small result, and the caller does not see which one it was.
+#[test]
+fn both_ways_to_a_small_result_have_one_rule_for_sizes_and_deep_colors() {
+    let mut few = Limits::default();
+    few.pixels = 91 * 60 - 1;
+    let flat = |width, height, value: u16| {
+        let image = ImageBuffer::from_pixel(width, height, image::Luma([value]));
+        DynamicImage::ImageLuma16(image)
+    };
+    for (width, height, side) in [(91, 60, 10), (60, 91, 10), (91, 61, 33), (91, 60, 45)] {
+        for value in [0, 127, 129, 385, 0x7fff, 0xfe80, 0xffff] {
+            let image = flat(width, height, value);
+            let eight = (f64::from(value) / 257.0).round() as u8;
+            for format in [ImageFormat::Png, ImageFormat::Tiff] {
+                let bytes = encode(&image, format);
+                for limits in [Limits::default(), few] {
+                    let request = Request::within(side);
+                    let picture = decode_with(&bytes, &request, &limits).unwrap();
+                    let longest = f64::from(width.max(height));
+                    let nearest = |length: u32| {
+                        (f64::from(length) * f64::from(side) / longest).round() as u32
+                    };
+                    assert_eq!(size(&picture), (nearest(width), nearest(height)));
+                    assert_eq!(at(&picture, 0, 0), [eight, eight, eight, 255], "{value}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_file_with_very_long_rows_or_lists_is_refused() {
+    let long = common::long_png(6_000_000, 40);
+    let error = decode(&long, &Request::within(2048)).err();
+    let Some(Error::Limit {
+        kind: LimitKind::DecoderBytes,
+        needed: Some(needed),
+        ..
+    }) = error
+    else {
+        panic!("{error:?}");
+    };
+    // Seven rows as they are in the file, and one more.
+    assert_eq!(needed, 7 * (6_000_000 * 3 + 1) + 6_000_000 * 3);
+
+    // A list needs much more memory than it has bytes in the file.
+    let strips = common::tiff_with_strips(2_000_000);
+    let stop = uturis_base::Stop::new();
+    let mut file = common::open(&strips).unwrap();
+    for error in [
+        file.info(0, &stop).err(),
+        file.decode(&Request::within(8), &stop).err(),
+    ] {
+        assert!(
+            matches!(
+                error,
+                Some(Error::Limit {
+                    kind: LimitKind::DecoderBytes,
+                    needed: Some(112_000_000),
+                    ..
+                })
+            ),
+            "{error:?}"
+        );
+    }
+    let fewer = common::tiff_with_strips(100_000);
+    assert_eq!(info(&fewer).height, 100_000);
 }
 
 #[test]

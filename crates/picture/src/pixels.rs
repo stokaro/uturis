@@ -1,10 +1,10 @@
 //! The steps after a decoder: which size is allowed, and from the pixels of a file to those of a
 //! result.
 
-use std::cell::Cell;
 use std::io;
+use std::ops::Range;
 
-use image::{DynamicImage, GenericImageView, ImageBuffer, Pixel, imageops};
+use image::{DynamicImage, ImageBuffer, Pixel};
 use uturis_base::{Error, Gap, Instead, LimitKind, Limits, NotShown, Result, Stop};
 
 use crate::{Direction, Picture, Pixels, Size};
@@ -14,6 +14,18 @@ pub(crate) struct Decoded {
     pub image: DynamicImage,
     pub direction: Direction,
     pub notes: Vec<Note>,
+}
+
+impl Decoded {
+    /// After damage, rows that were decoded before it was noticed can be wrong too. So nobody knows
+    /// how many are missing. A strip or tile of a TIFF is there or not, and its rows can be counted.
+    pub fn forget_counts(&mut self) {
+        for note in &mut self.notes {
+            if let Note::Rows { missing, .. } = note {
+                *missing = None;
+            }
+        }
+    }
 }
 
 /// What the picture does not show, as a reader knows it.
@@ -58,8 +70,8 @@ pub(crate) fn check_result([width, height]: [u32; 2], size: Size, limits: &Limit
         return Err(Error::damaged("it has no pixels"));
     }
     let side = size.side().min(longest);
-    let scaled = |length: u32| (u64::from(length) * u64::from(side) / u64::from(longest)).max(1);
-    let pixels = scaled(width) * scaled(height);
+    let (small_width, small_height) = small_size([width, height], side);
+    let pixels = u64::from(small_width) * u64::from(small_height);
     if pixels > limits.pixels {
         return Err(limit(LimitKind::Pixels, limits.pixels, pixels));
     }
@@ -112,6 +124,11 @@ pub(crate) fn allow_gap(error: Error, is_allowed: bool) -> Result<()> {
     }
 }
 
+/// 16 bits as 8, rounded to the nearest value. The crate `image` does the same.
+pub(crate) fn rounded(sample: u16) -> u8 {
+    ((u32::from(sample) + 128) / 257) as u8
+}
+
 /// The note about colors with more than 8 bits.
 pub(crate) fn depth(bits: u8) -> Vec<Note> {
     let is_deep = bits > 8;
@@ -130,8 +147,7 @@ pub(crate) fn finish(decoded: Decoded, reason: Gap, size: Size, stop: &Stop) -> 
         notes,
     } = decoded;
     stop.check()?;
-    let image = upright(image, direction, size.side(), stop);
-    stop.check()?;
+    let image = upright(image, direction, size.side(), stop)?;
     let notes = notes.into_iter().map(|note| note.with_reason(reason));
     Ok(Picture {
         width: image.width(),
@@ -166,36 +182,113 @@ pub(crate) fn filled(value: u8, count: u64, limits: &Limits, stop: &Stop) -> Res
 }
 
 /// Turns the picture and makes it small enough, in one step and without a copy of the full size
-/// between both. After a stop it ends soon, with pixels that are of no use.
-fn upright(image: DynamicImage, direction: Direction, side: u32, stop: &Stop) -> DynamicImage {
+/// between both.
+fn upright(
+    image: DynamicImage,
+    direction: Direction,
+    side: u32,
+    stop: &Stop,
+) -> Result<DynamicImage> {
+    if direction == Direction::Upright && image.width().max(image.height()) <= side {
+        return Ok(image);
+    }
     macro_rules! for_each_kind {
         ($($kind:ident)*) => {
             match &image {
                 $(DynamicImage::$kind(stored) => {
-                    let view = View::new(stored, direction, stop);
-                    let (width, height) = view.dimensions();
-                    if width.max(height) > side {
-                        let (width, height) = small_size([width, height], side);
-                        imageops::thumbnail(&view, width, height).into()
-                    } else if direction == Direction::Upright {
-                        image
-                    } else {
-                        ImageBuffer::from_fn(width, height, |x, y| view.get_pixel(x, y)).into()
-                    }
+                    draw(&View { stored, direction }, side, stop)?.into()
                 })*
-                _ => image,
+                _ => return Err(Error::not_supported("the colors of this picture")),
             }
         };
     }
-    for_each_kind!(
+    Ok(for_each_kind!(
         ImageLuma8 ImageLumaA8 ImageRgb8 ImageRgba8
         ImageLuma16 ImageLumaA16 ImageRgb16 ImageRgba16
         ImageRgb32F ImageRgba32F
-    )
+    ))
 }
 
-/// The size within `side` that `DynamicImage::thumbnail` gives too.
-fn small_size([width, height]: [u32; 2], side: u32) -> (u32, u32) {
+/// Each pixel of the result is the average of the pixels at its place.
+fn draw<P: Pixel>(
+    view: &View<'_, P>,
+    side: u32,
+    stop: &Stop,
+) -> Result<ImageBuffer<P, Vec<P::Subpixel>>>
+where
+    P::Subpixel: Sample,
+{
+    let (width, height) = view.dimensions();
+    let (small_width, small_height) = if width.max(height) > side {
+        small_size([width, height], side)
+    } else {
+        (width, height)
+    };
+    let columns: Vec<_> = (0..small_width)
+        .map(|x| places(x, small_width, width))
+        .collect();
+    let channels = usize::from(P::CHANNEL_COUNT);
+    let mut samples = Vec::with_capacity(small_width as usize * small_height as usize * channels);
+    for y in 0..small_height {
+        stop.check()?;
+        let rows = places(y, small_height, height);
+        for columns in &columns {
+            let mut sums = [0.0; 4];
+            for y in rows.clone() {
+                for x in columns.clone() {
+                    let pixel = view.pixel(x, y);
+                    for (sum, sample) in sums.iter_mut().zip(pixel.channels()) {
+                        *sum += (*sample).into();
+                    }
+                }
+            }
+            let count = f64::from(columns.len() as u32) * f64::from(rows.len() as u32);
+            let averages = sums[..channels].iter();
+            samples.extend(averages.map(|sum| P::Subpixel::average(*sum, count)));
+        }
+    }
+    ImageBuffer::from_raw(small_width, small_height, samples)
+        .ok_or_else(|| Error::damaged("its size is not possible"))
+}
+
+/// The columns or rows that become the one at `index`. `imageops::thumbnail` of the crate `image`
+/// takes the same ones. It has no way to stop, and its colors are too bright for floating point.
+fn places(index: u32, small: u32, whole: u32) -> Range<u32> {
+    if small == whole {
+        return index..index + 1;
+    }
+    let ratio = whole as f32 / small as f32;
+    let start = index as f32 * ratio;
+    let first = (start.ceil() as u32).min(whole - 1);
+    let end = ((start + ratio).ceil() as u32).clamp(first + 1, whole);
+    first..end
+}
+
+/// A number in a pixel.
+trait Sample: Copy + Into<f64> {
+    fn average(sum: f64, count: f64) -> Self;
+}
+
+impl Sample for u8 {
+    fn average(sum: f64, count: f64) -> Self {
+        ((sum + (count / 2.0).floor()) / count) as Self
+    }
+}
+
+impl Sample for u16 {
+    fn average(sum: f64, count: f64) -> Self {
+        ((sum + (count / 2.0).floor()) / count) as Self
+    }
+}
+
+impl Sample for f32 {
+    fn average(sum: f64, count: f64) -> Self {
+        (sum / count) as Self
+    }
+}
+
+/// The size within `side`, rounded to the nearest number. Each way to a small result uses it.
+pub(crate) fn small_size([width, height]: [u32; 2], side: u32) -> (u32, u32) {
     let [width, height] = [f64::from(width), f64::from(height)];
     let ratio = f64::from(side) / width.max(height);
     let scaled = |length: f64| ((length * ratio).round() as u32).max(1);
@@ -206,38 +299,9 @@ fn small_size([width, height]: [u32; 2], side: u32) -> (u32, u32) {
 struct View<'a, P: Pixel> {
     stored: &'a ImageBuffer<P, Vec<P::Subpixel>>,
     direction: Direction,
-    stop: &'a Stop,
-    /// How many pixels are left before the next look for a stop.
-    left: Cell<u32>,
-    is_ended: Cell<bool>,
 }
 
-impl<'a, P: Pixel> View<'a, P> {
-    const STEP: u32 = 64 * 1024;
-
-    fn new(
-        stored: &'a ImageBuffer<P, Vec<P::Subpixel>>,
-        direction: Direction,
-        stop: &'a Stop,
-    ) -> Self {
-        Self {
-            stored,
-            direction,
-            stop,
-            left: Cell::new(Self::STEP),
-            is_ended: Cell::new(false),
-        }
-    }
-
-    fn look_for_stop(&self) {
-        self.left.set(Self::STEP);
-        self.is_ended.set(self.stop.is_stopped());
-    }
-}
-
-impl<P: Pixel> GenericImageView for View<'_, P> {
-    type Pixel = P;
-
+impl<P: Pixel> View<'_, P> {
     fn dimensions(&self) -> (u32, u32) {
         let (width, height) = self.stored.dimensions();
         if self.direction.swaps_sides() {
@@ -247,14 +311,7 @@ impl<P: Pixel> GenericImageView for View<'_, P> {
         }
     }
 
-    fn get_pixel(&self, x: u32, y: u32) -> P {
-        match self.left.get() {
-            0 => self.look_for_stop(),
-            left => self.left.set(left - 1),
-        }
-        if self.is_ended.get() {
-            return *self.stored.get_pixel(0, 0);
-        }
+    fn pixel(&self, x: u32, y: u32) -> &P {
         let (width, height) = self.stored.dimensions();
         let (x, y) = match self.direction {
             Direction::Upright => (x, y),
@@ -266,6 +323,6 @@ impl<P: Pixel> GenericImageView for View<'_, P> {
             Direction::Turn270Mirror => (width - 1 - y, height - 1 - x),
             Direction::Turn270 => (width - 1 - y, x),
         };
-        *self.stored.get_pixel(x, y)
+        self.stored.get_pixel(x, y)
     }
 }

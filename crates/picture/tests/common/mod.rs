@@ -99,6 +99,19 @@ pub fn tiff(image: &DynamicImage, rows_per_strip: u32, direction: Option<u16>) -
     tiff_of_strips(size, rows_per_strip, direction, 1, &strips)
 }
 
+/// A gray TIFF with Deflate, which has a checksum for each strip.
+pub fn packed_tiff(image: &DynamicImage, rows_per_strip: u32) -> Vec<u8> {
+    let pixels = image.to_rgb8().into_raw();
+    let strips = pixels.chunks((image.width() * 3 * rows_per_strip) as usize);
+    let strips = strips.map(|strip| {
+        let mut stream = ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+        stream.write_all(strip).unwrap();
+        stream.finish().unwrap()
+    });
+    let size = [image.width(), image.height()];
+    tiff_of_strips(size, rows_per_strip, None, 8, &strips.collect::<Vec<_>>())
+}
+
 /// `compression` is 1 for none, and 8 for Deflate.
 fn tiff_of_strips(
     [width, height]: [u32; 2],
@@ -344,6 +357,16 @@ fn png_of_rows(
     compression: flate2::Compression,
     rows: impl Iterator<Item = Vec<u8>>,
 ) -> Vec<u8> {
+    png_in_chunks(info, compression, rows, usize::MAX)
+}
+
+/// A chunk of data has at most `most` bytes, and each one has its own checksum.
+pub fn png_in_chunks(
+    info: png::Info<'_>,
+    compression: flate2::Compression,
+    rows: impl Iterator<Item = Vec<u8>>,
+    most: usize,
+) -> Vec<u8> {
     let mut stream = ZlibEncoder::new(Vec::new(), compression);
     for row in rows {
         stream.write_all(&row).unwrap();
@@ -351,11 +374,66 @@ fn png_of_rows(
     let mut bytes = Vec::new();
     let encoder = png::Encoder::with_info(&mut bytes, info).unwrap();
     let mut writer = encoder.write_header().unwrap();
-    writer
-        .write_chunk(png::chunk::IDAT, &stream.finish().unwrap())
-        .unwrap();
+    for part in stream.finish().unwrap().chunks(most) {
+        writer.write_chunk(png::chunk::IDAT, part).unwrap();
+    }
     writer.finish().unwrap();
     bytes
+}
+
+/// Gray values that nobody can guess, for files whose data has no pattern.
+pub fn noise(x: u32, y: u32) -> u8 {
+    let mixed =
+        (x.wrapping_mul(0x9e37_79b1) ^ y.wrapping_mul(0x85eb_ca6b)).wrapping_mul(0xc2b2_ae35);
+    (mixed >> 24) as u8
+}
+
+/// A TIFF in RGB whose one strip has all rows.
+pub fn one_strip_tiff(width: u32, height: u32) -> Vec<u8> {
+    let mut stream = ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+    let row = vec![90; width as usize * 3];
+    for _ in 0..height {
+        stream.write_all(&row).unwrap();
+    }
+    tiff_of_strips(
+        [width, height],
+        height,
+        None,
+        8,
+        &[stream.finish().unwrap()],
+    )
+}
+
+/// A fax of group 4 with one strip.
+pub fn fax_tiff(width: u32, height: u32, data: Vec<u8>) -> Vec<u8> {
+    let mut tiff = tiff_of_strips([width, height], height, None, 4, &[data]);
+    for (tag, value) in [(258_u16, 1_u8), (262, 0), (277, 1)] {
+        let entry = [&tag.to_le_bytes()[..], &[4, 0, 1, 0, 0, 0]].concat();
+        let place = tiff.windows(8).position(|part| part == entry).unwrap() + 8;
+        tiff[place] = value;
+    }
+    tiff
+}
+
+/// A PNG in RGB with rows that hold nothing.
+pub fn long_png(width: u32, height: u32) -> Vec<u8> {
+    let mut info = png::Info::with_size(width, height);
+    info.color_type = png::ColorType::Rgb;
+    let row = vec![0; 1 + width as usize * 3];
+    let rows = (0..height).map(|_| row.clone());
+    png_of_rows(info, flate2::Compression::fast(), rows)
+}
+
+/// A gray TIFF with one pixel in each row, and one row in each strip.
+pub fn tiff_with_strips(count: u32) -> Vec<u8> {
+    let strips = vec![vec![7]; count as usize];
+    let mut tiff = tiff_of_strips([1, count], 1, None, 1, &strips);
+    for (tag, value) in [(262_u16, 1_u8), (277, 1)] {
+        let entry = [&tag.to_le_bytes()[..], &[4, 0, 1, 0, 0, 0]].concat();
+        let place = tiff.windows(8).position(|part| part == entry).unwrap() + 8;
+        tiff[place] = value;
+    }
+    tiff
 }
 
 /// A TIFF whose pages have different sizes, all in one color.

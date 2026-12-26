@@ -1,8 +1,10 @@
+use std::io::{self, Read, Seek, SeekFrom};
+
 use png::{ColorType, Decoder, DecodingError, Limits as PngLimits};
 use uturis_base::{Error, Instead, LimitKind, Limits, Result, Source, Stop};
 
 use crate::info::{Channels, Direction, Info, Profile, Resolution};
-use crate::pixels::{Decoded, Note, allow_gap, check_result, data_error, depth, limit};
+use crate::pixels::{Decoded, Note, allow_gap, check_result, data_error, depth, limit, rounded};
 use crate::reduce::{Canvas, gray_alpha, same};
 use crate::{Format, Size, exif};
 
@@ -18,10 +20,13 @@ const ADAM7: [[u32; 4]; 7] = [
 ];
 const WHOLE: [[u32; 4]; 1] = [[0, 0, 1, 1]];
 
-/// What a PNG says about its animation.
+/// What a PNG has as an animation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Animation {
+    /// The frames that are in the file.
     pub frames: u32,
+    /// Whether the head names more of them.
+    pub has_gap: bool,
     /// The picture that comes first is one for programs without animations, and no frame.
     pub has_own_still: bool,
 }
@@ -29,12 +34,44 @@ pub(crate) struct Animation {
 pub(crate) fn animation(source: &mut Source<'_>, limits: &Limits) -> Result<Option<Animation>> {
     let head = head(source, limits).map(|reader| {
         let info = reader.info();
-        info.animation_control().map(|control| Animation {
-            frames: control.num_frames,
-            has_own_still: info.frame_control().is_none(),
-        })
+        let control = info.animation_control()?;
+        Some((control.num_frames, info.frame_control().is_none()))
     });
-    source.settle(head)
+    let Some((named, has_own_still)) = source.settle(head)? else {
+        return Ok(None);
+    };
+    let found = count_frames(source);
+    let found = source.settle_io(found)?;
+    Ok(Some(Animation {
+        frames: found.min(named),
+        has_gap: found < named,
+        has_own_still,
+    }))
+}
+
+/// Goes from chunk to chunk and counts the heads of the frames.
+fn count_frames(source: &mut Source<'_>) -> io::Result<u32> {
+    let end = source.seek(SeekFrom::End(0))?;
+    let mut frames = 0;
+    // After the signature.
+    let mut place = 8;
+    // The length, the name and the checksum of a chunk have 12 bytes.
+    while place + 12 <= end {
+        let mut head = [0; 8];
+        source.seek(SeekFrom::Start(place))?;
+        source.read_exact(&mut head)?;
+        let (length, name) = head.split_at(4);
+        let length = length
+            .iter()
+            .fold(0, |sum, byte| sum << 8 | u64::from(*byte));
+        place += 12 + length;
+        match name {
+            b"fcTL" if place <= end => frames += 1,
+            b"IEND" => break,
+            _ => {}
+        }
+    }
+    Ok(frames)
 }
 
 pub(crate) fn info(source: &mut Source<'_>, frames: u32, limits: &Limits) -> Result<Info> {
@@ -122,7 +159,8 @@ fn read_rows(
     let stop = source.stop();
     let problem = |error| png_error(error, limits);
     let mut decoder = Decoder::new_with_limits(source.restart(), png_limits(limits));
-    decoder.set_transformations(png::Transformations::normalize_to_color8());
+    // Colors of 16 bits stay, so that they can be rounded.
+    decoder.set_transformations(png::Transformations::EXPAND);
     decoder.set_ignore_text_chunk(true);
     decoder.set_ignore_iccp_chunk(true);
     let mut reader = decoder.read_info().map_err(problem)?;
@@ -134,42 +172,50 @@ fn read_rows(
     // between them.
     let may_have_gaps = may_have_gaps && !reader.info().interlaced;
     let line = reader.output_line_size(width).unwrap_or(usize::MAX) as u64;
-    if line > limits.decoder_bytes {
-        return Err(limit(LimitKind::DecoderBytes, limits.decoder_bytes, line));
+    // The decoder keeps up to 7 rows as they are in the file, and one in its new form.
+    let rows = u64::from(height.min(7)) * reader.info().raw_row_length() as u64;
+    let needed = rows.saturating_add(line);
+    if needed > limits.decoder_bytes {
+        return Err(limit(LimitKind::DecoderBytes, limits.decoder_bytes, needed));
     }
-    let samples = reader.output_color_type().0.samples();
+    let (color, bits) = reader.output_color_type();
+    let samples = color.samples();
+    let is_deep = bits == png::BitDepth::Sixteen;
     let side = size.side();
     // The readers of a row differ only in the number of its channels.
     macro_rules! draw {
         ($channels:literal, $pixels:expr) => {{
             let mut canvas = Canvas::<$channels>::new([width, height], side, limits, stop)?;
             let mut done = 0;
-            let result = each_row(&mut reader, limits, stop, |at, step, row| {
+            let result = each_row(&mut reader, is_deep, limits, stop, |at, step, row| {
                 canvas.add(at, step, $pixels(row));
                 done += 1;
             });
-            (result, done, canvas.finish())
+            if let Err(error) = result {
+                let is_end = matches!(error, Error::EndMissing);
+                allow_gap(error, may_have_gaps && done > 0)?;
+                notes.push(Note::Rows {
+                    // The checksum of a chunk comes after its rows. If it is wrong, nobody knows
+                    // which of them are right.
+                    missing: is_end.then_some(height - done),
+                    why: None,
+                    instead: match $channels {
+                        4 => Instead::Transparent,
+                        _ => Instead::White,
+                    },
+                });
+            }
+            canvas.finish(stop)?
         }};
     }
-    let (result, done, image) = match samples {
+    let image = match samples {
         1 => draw!(1, same::<1>),
         2 => draw!(4, gray_alpha),
         3 => draw!(3, same::<3>),
         _ => draw!(4, same::<4>),
     };
-    if let Err(error) = result {
-        allow_gap(error, may_have_gaps && done > 0)?;
-        notes.push(Note::Rows {
-            missing: Some(height - done),
-            why: None,
-            instead: match samples {
-                1 | 3 => Instead::White,
-                _ => Instead::Transparent,
-            },
-        });
-    }
     Ok(Decoded {
-        image: image?,
+        image,
         direction,
         notes,
     })
@@ -178,6 +224,7 @@ fn read_rows(
 /// Gives each row with the place of its first pixel, and the distance to the next one.
 fn each_row(
     reader: &mut png::Reader<&mut Source<'_>>,
+    is_deep: bool,
     limits: &Limits,
     stop: &Stop,
     mut draw: impl FnMut([u32; 2], u32, &[u8]),
@@ -189,6 +236,8 @@ fn each_row(
     } else {
         &WHOLE
     };
+    // A row of 16 bits with 8.
+    let mut short = Vec::new();
     for &[x, y, across, down] in passes {
         // A pass without a column has no rows either.
         if x >= width {
@@ -200,7 +249,14 @@ fn each_row(
                 .next_row()
                 .map_err(problem)?
                 .ok_or_else(|| Error::damaged("a row of the PNG is missing"))?;
-            draw([x, y], across, row.data());
+            if is_deep {
+                let samples = row.data().as_chunks::<2>().0.iter();
+                short.clear();
+                short.extend(samples.map(|bytes| rounded(u16::from_be_bytes(*bytes))));
+                draw([x, y], across, &short);
+            } else {
+                draw([x, y], across, row.data());
+            }
         }
     }
     // The checksum after the last row counts too.
@@ -254,7 +310,7 @@ mod tests {
                     for sample in pixel(x, y) {
                         raw.push(sample);
                         if sixteen {
-                            raw.push(0x55);
+                            raw.push(sample);
                         }
                     }
                 }

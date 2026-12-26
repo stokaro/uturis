@@ -103,6 +103,30 @@ pub(crate) fn decode(
     Ok(with_note(source.settle(decoded)?, missing))
 }
 
+/// Whether all rows are there if the last two bytes are the last marker. In the middle of the data,
+/// one byte of it is there by chance in one of 130 files.
+pub(crate) fn has_all_rows(source: &mut Source<'_>, size: u64, limits: &Limits) -> Result<bool> {
+    let stop = source.stop();
+    let end = (size.saturating_sub(2), vec![0xff, 0xd9]);
+    let mut whole = Source::new(Overlay::new(source, end, &[]), stop);
+    let mut scan = Scan::default();
+    let read = scan.read(&mut whole, Until::End, most_work(limits));
+    let decoded = match whole.settle(read) {
+        Ok(()) => decode_with(&mut whole, &scan, Size::Within(1), limits, true).0,
+        Err(error) => Err(error),
+    };
+    let decoded = whole.settle(decoded);
+    drop(whole);
+    // The source that failed is the one below.
+    source.settle(Ok(()))?;
+    match decoded {
+        Err(error @ (Error::Stopped | Error::OutOfTime)) => Err(error),
+        // A picture that is too large for this look is one more case of doubt.
+        Err(Error::EndMissing | Error::Damaged { .. }) => Ok(false),
+        _ => Ok(true),
+    }
+}
+
 fn with_note(mut decoded: Decoded, missing: Option<u32>) -> Decoded {
     decoded.notes.push(Note::Rows {
         missing,
@@ -675,5 +699,48 @@ mod tests {
             ),
             "{error:?}"
         );
+    }
+    /// The head of a JPEG in 4:4:4 whose pixels are missing.
+    fn head(marker: u8, side: u16) -> Vec<u8> {
+        let [high, low] = side.to_be_bytes();
+        let mut bytes = vec![0xff, 0xd8, 0xff, marker, 0, 17, 8, high, low, high, low, 3];
+        bytes.extend([1, 0x11, 0, 2, 0x11, 0, 3, 0x11, 0]);
+        // A first pass of a progressive picture has only the first number of each block.
+        let last = if marker == 0xc2 { 0 } else { 63 };
+        bytes.extend([
+            0xff, 0xda, 0, 12, 3, 1, 0, 2, 0, 3, 0, 0, last, 0, 0xff, 0xd9,
+        ]);
+        bytes
+    }
+
+    #[test]
+    fn the_passes_of_a_progressive_picture_count_for_the_memory() {
+        let limits = Limits::default();
+        let stop = Stop::new();
+        let refusal = |bytes: Vec<u8>, size| {
+            decode(&mut Cursor::new(bytes), size, &limits, false, &stop).err()
+        };
+        // 25 megapixels need 72 MiB, and the passes twice as much beside them.
+        let error = refusal(head(0xc2, 5000), Size::Full);
+        let Some(Error::Limit {
+            kind: LimitKind::DecoderBytes,
+            most: 201_326_592,
+            needed: Some(needed),
+        }) = error
+        else {
+            panic!("{error:?}");
+        };
+        assert!((225_000_000..245_000_000).contains(&needed), "{needed}");
+        // A smaller result does not help if the passes alone are too large.
+        let error = refusal(head(0xc2, 8000), Size::Within(500));
+        assert!(matches!(error, Some(Error::Limit { .. })), "{error:?}");
+        // The same picture in one pass is within the memory, and has only no pixels.
+        for size in [Size::Full, Size::Within(500)] {
+            let error = refusal(head(0xc0, 5000), size);
+            assert!(
+                matches!(error, Some(Error::Damaged { .. } | Error::EndMissing)),
+                "{error:?}"
+            );
+        }
     }
 }

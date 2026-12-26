@@ -22,17 +22,20 @@
 //! A frame of an animation is the whole picture at that moment. To show one, the crate decodes all
 //! frames before it. The first frame of a PNG is the picture that programs without animations show.
 //!
-//! JPEG with 12 bits, arithmetic coding or several sizes is not supported. The same is true for
-//! TIFF with palettes, Lab, 2 or 4 bits, fax group 3, JBIG, the first pixel in the lowest bit, or
-//! LZW in the form from before TIFF 6.0. HEIC and AVIF are known formats, and not read. More kinds
-//! of TIFF and HEIC are planned. SVG is planned as a function of its own, because an SVG has no
-//! size in pixels and needs fonts.
+//! JPEG with 12 bits, arithmetic coding or several sizes is not supported. The same is true for TIFF
+//! with palettes, Lab, 2 or 4 bits, fax group 3, JBIG, the first pixel in the lowest bit, LZW in the
+//! form from before TIFF 6.0, or a fax with more than 65,535 rows in one strip, and for DDS with
+//! sides that are no multiple of 4. HEIC and AVIF are known formats, and not read. More kinds of
+//! TIFF and HEIC are planned. SVG is planned as a function of its own, because an SVG has no size in
+//! pixels and needs fonts.
 //!
 //! # Cut and damaged files
 //!
 //! Such a file is an error, unless the caller asks for a picture with gaps. The table says which
-//! formats can give one. The result then says how many rows are missing, why, and what it shows
-//! instead: gray for JPEG, and for PNG and TIFF white, or transparent pixels if there is alpha.
+//! formats can give one. The result then says why rows are missing, and what it shows instead: gray
+//! for JPEG, and for PNG and TIFF white, or transparent pixels if there is alpha. It says how many
+//! rows are missing if the file is cut, and for a TIFF. In a damaged JPEG or PNG, rows that are shown
+//! can be wrong too, so there is no number.
 //!
 //! [`Error::EndMissing`] and [`Gap::EndMissing`] need a sure sign, so that a complete file with one
 //! wrong byte is never called cut:
@@ -57,31 +60,35 @@
 //! - [`Limits::decoder_bytes`] counts for the pixels as the file has them: the whole picture, or a
 //!   row, strip or tile. The averages for a small result have the same limit.
 //!
-//! The pixels are not all of the memory. This is how far the process grew in our measurements:
+//! The pixels are not all of the memory. The readers of JPEG, PNG and TIFF need up to twice
+//! [`Limits::decoder_bytes`], and refuse a file that needs more, such as a PNG with very long rows. A
+//! result that has to be turned is there twice for a moment. This is how far the process grew in our
+//! measurements:
 //!
 //! | Picture | Result | Memory |
 //! | --- | --- | --- |
 //! | JPEG, PNG and TIFF with 100 megapixels in RGB | within 2048 | 54 to 61 MiB |
 //! | PNG with 900 megapixels in black and white | within 2048 | 20 MiB |
+//! | PNG with the longest rows, TIFF with the largest strip | within 2048 | 91 and 122 MiB |
 //! | JPEG, PNG and TIFF with 25 megapixels in RGB | full size | 73 MiB |
 //! | JPEG and PNG with 100 megapixels in gray | full size | 96 MiB |
 //! | TIFF with 139 megapixels in black and white | full size | 134 MiB |
-//! | the other formats, with up to 96 MiB of pixels | both | 55 to 192 MiB |
+//! | the other formats, with up to 96 MiB of pixels | both | 55 to 240 MiB |
 //!
-//! All rows except those of the scans are with the usual limits. A picture that has to be turned is
-//! there twice for a moment, and colors with more than 8 bits need more than the result.
-//!
-//! A JPEG that is progressive needs more, and it is refused or decoded in a smaller size if its
-//! work needs more than twice [`Limits::decoder_bytes`]. A later frame of an animation needs three
-//! times the bytes of the picture.
+//! All rows except those of the scans are with the usual limits. A lossy WebP with alpha needs most.
+//! A JPEG whose passes need too much memory is decoded in a smaller size, or refused. A later frame
+//! of an animation needs three times the bytes of the picture.
 //!
 //! # Stop and time
 //!
 //! The readers look at [`Stop`] for every 4 KB of the file and for every row that they put
-//! together. A JPEG, PNG or TIFF with 100 megapixels ends less than 100 ms after a stop, and a test
-//! measures it. Pictures of the other formats within the usual limits did too when we measured
-//! them, with one exception: a lossy WebP is decoded to its end first. With 24 megapixels, this
-//! took 0.3 seconds.
+//! together. A JPEG, PNG or TIFF with 100 megapixels needed at most 45 ms after a stop, wherever it
+//! came. Some decoders read all of their data before they begin, and then nothing ends them:
+//!
+//! - A lossy WebP with 24 megapixels took up to 0.8 seconds, and a lossless one 0.15 seconds.
+//! - A fax with 480 megapixels in one strip took 0.25 seconds.
+//!
+//! The other formats with 24 megapixels ended after about 0.1 seconds.
 //!
 //! # Colors
 //!
@@ -94,8 +101,8 @@
 //!
 //! Three things happen to the values on the way:
 //!
-//! - More than 8 bits are cut to 8, and [`NotShown::Depth`] says so. Floating point values below 0
-//!   and above 1 become 0 and 1, so bright parts of an HDR picture become white.
+//! - More than 8 bits are rounded to 8, and [`NotShown::Depth`] says so. Floating point values below
+//!   0 and above 1 become 0 and 1, so bright parts of an HDR picture become white.
 //! - CMYK becomes RGB with a simple formula, see [`Channels::Cmyk`] and [`JpegInfo`].
 //! - Palettes become RGB, and black and white becomes gray.
 //!

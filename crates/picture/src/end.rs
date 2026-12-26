@@ -8,10 +8,10 @@ use std::io::{BufRead, Read, Seek, SeekFrom};
 
 use uturis_base::{Gap, Limits, Result, Source};
 
-use crate::{Format, tiff};
+use crate::{Format, jpeg, tiff};
 
 /// The last chunk of a PNG. It is always the same.
-const PNG_END: &[u8] = b"\0\0\0\0IEND\xae\x42\x60\x82";
+pub(crate) const PNG_END: &[u8] = b"\0\0\0\0IEND\xae\x42\x60\x82";
 /// A block without content, and the trailer.
 const GIF_END: &[u8] = b"\0\x3b";
 const QOI_END: &[u8] = b"\0\0\0\0\0\0\0\x01";
@@ -40,10 +40,12 @@ fn is_missing(source: &mut Source<'_>, format: Format, limits: &Limits) -> Resul
         Format::Png => !ends_with(source, size, PNG_END)? && last_place(source, PNG_END)?.is_none(),
         // A picture for a preview in the head of a JPEG has the same markers.
         Format::Jpeg => {
-            !ends_with(source, size, JPEG_END)?
-                && last_place(source, JPEG_END)? <= last_place(source, JPEG_SCAN)?
+            let is_complete = last_place(source, JPEG_END)? > last_place(source, JPEG_SCAN)?;
+            // One of the two bytes can be wrong. The rows say whether it is that.
+            let has_half = ends_with(source, size, JPEG_END)?;
+            !is_complete && !(has_half && jpeg::has_all_rows(source, size, limits)?)
         }
-        Format::Gif => !ends_with(source, size, GIF_END)?,
+        Format::Gif => !is_full_of_blocks(source, size)?,
         Format::Qoi => !ends_with(source, size, QOI_END)?,
         Format::WebP => u64::from(number(4)) + 8 > size && !is_full_of_chunks(source, size)?,
         Format::Bmp => u64::from(number(2)) > size,
@@ -69,11 +71,7 @@ fn ends_with(source: &mut Source<'_>, size: u64, end: &[u8]) -> Result<bool> {
     let Some(place) = size.checked_sub(end.len() as u64) else {
         return Ok(false);
     };
-    let mut found = vec![0; end.len()];
-    let read = source
-        .seek(SeekFrom::Start(place))
-        .and_then(|_| source.read_exact(&mut found));
-    source.settle_io(read)?;
+    let found = bytes_at(source, place, end.len())?;
     let wrong = found.iter().zip(end).filter(|(found, end)| found != end);
     Ok(wrong.count() <= 1)
 }
@@ -102,6 +100,63 @@ fn last_place(source: &mut Source<'_>, bytes: &[u8]) -> Result<Option<u64>> {
         window.drain(..done);
         place += done as u64;
     }
+}
+
+/// Whether the blocks of a GIF end with the file. One of the last two bytes can be wrong.
+fn is_full_of_blocks(source: &mut Source<'_>, size: u64) -> Result<bool> {
+    let Some(end) = size.checked_sub(GIF_END.len() as u64) else {
+        return Ok(false);
+    };
+    let last = bytes_at(source, end, GIF_END.len())?;
+    // A wrong length inside of a complete file leads away from the blocks, but its end is right.
+    if last == GIF_END {
+        return Ok(true);
+    }
+    let has_trailer = last[1] == GIF_END[1];
+    let colors = |flags: u8| {
+        if flags & 0x80 != 0 {
+            6 << (flags & 7)
+        } else {
+            0
+        }
+    };
+    let mut place = 13;
+    if place < size {
+        place += colors(bytes_at(source, 10, 1)?[0]);
+    }
+    while place + 1 < size {
+        place += match bytes_at(source, place, 1)?[0] {
+            b'!' => 2,
+            // The place, the size, the colors, and the first byte of the data.
+            b',' if place + 10 < size => 11 + colors(bytes_at(source, place + 9, 1)?[0]),
+            b';' => return Ok(true),
+            _ => return Ok(false),
+        };
+        loop {
+            if place >= size {
+                return Ok(false);
+            }
+            // The last block has no length here if its byte is wrong.
+            if place == end && has_trailer {
+                return Ok(true);
+            }
+            let length = bytes_at(source, place, 1)?[0];
+            place += 1 + u64::from(length);
+            if length == 0 {
+                break;
+            }
+        }
+    }
+    Ok(place + 1 == size)
+}
+
+fn bytes_at(source: &mut Source<'_>, place: u64, count: usize) -> Result<Vec<u8>> {
+    let mut bytes = vec![0; count];
+    let read = source
+        .seek(SeekFrom::Start(place))
+        .and_then(|_| source.read_exact(&mut bytes));
+    source.settle_io(read)?;
+    Ok(bytes)
 }
 
 /// Whether the parts of a WebP file end where the file ends.
