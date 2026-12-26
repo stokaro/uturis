@@ -40,6 +40,9 @@ pub struct Limits {
     /// The sides of the picture in the file can be longer, if the result is smaller.
     pub longest_side: u32,
     /// The most frames or pages of a file. The default is 10,000.
+    ///
+    /// A file with more of them gives [`Error::Limit`](crate::Error::Limit), and not its first
+    /// pages.
     pub frames: u32,
 }
 

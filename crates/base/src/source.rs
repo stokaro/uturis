@@ -65,11 +65,19 @@ pub struct Source<'a> {
     next: usize,
     /// The end of the bytes in the buffer that a decoder may have before the next look for a stop.
     open: usize,
-    failure: Option<io::Error>,
-    has_failed: bool,
+    failure: Option<Failure>,
     is_stopped: bool,
-    /// A decoder asked for a number of bytes, and there were fewer.
+    /// The present decoder asked for a number of bytes, and there were fewer.
+    is_too_short: bool,
+    /// The same for the decoder of the last result.
     was_too_short: bool,
+}
+
+/// The first error of the input. Only one result can have the error itself.
+struct Failure {
+    error: Option<io::Error>,
+    kind: io::ErrorKind,
+    text: String,
 }
 
 impl<'a> Source<'a> {
@@ -89,8 +97,8 @@ impl<'a> Source<'a> {
             next: 0,
             open: 0,
             failure: None,
-            has_failed: false,
             is_stopped: false,
+            is_too_short: false,
             was_too_short: false,
         }
     }
@@ -129,24 +137,40 @@ impl<'a> Source<'a> {
     ///
     /// # Errors
     ///
-    /// That of a stop, then [`Error::Read`] with the first error of the source, then the one of the
-    /// decoder.
+    /// The first of these that is true:
+    ///
+    /// 1. That of a stop, if a read or the decoder noticed it.
+    /// 2. [`Error::Read`], if the source failed once. A source that failed is not read again, so
+    ///    this holds for each later result too. The first result has the error of the source
+    ///    itself, and each later one has a new error with its kind and its text.
+    /// 3. The error of the decoder.
     pub fn settle<T>(&mut self, result: Result<T>) -> Result<T> {
-        let was_too_short = std::mem::take(&mut self.was_too_short);
-        if self.is_stopped {
+        self.was_too_short = std::mem::take(&mut self.is_too_short);
+        // A decoder can notice the stop by itself, and then no read comes after it.
+        if self.is_stopped || result.is_err() {
             self.stop.check()?;
         }
-        if let Some(error) = self.failure.take() {
-            return Err(Error::Read(error));
+        if let Some(failure) = &mut self.failure {
+            let again = || io::Error::new(failure.kind, failure.text.clone());
+            return Err(Error::Read(failure.error.take().unwrap_or_else(again)));
         }
         match result {
-            Err(Error::Damaged { .. }) if was_too_short => Err(Error::EndMissing),
+            Err(Error::Damaged { .. }) if self.was_too_short => Err(Error::EndMissing),
             result => result,
         }
     }
 
-    /// [`Source::settle`] for code that reads from this source by itself. An `io::Error` that is
-    /// not one of the source means that the file ends too early, or leads to an impossible place.
+    /// Whether the decoder of the last [`Source::settle`] asked with `read_exact` for more bytes
+    /// than there were. A decoder that shows the rest of a cut picture has a good result, and this
+    /// is what its reader needs for [`NotShown::Rows`](crate::NotShown::Rows).
+    #[must_use]
+    pub fn was_too_short(&self) -> bool {
+        self.was_too_short
+    }
+
+    /// [`Source::settle`] for code that reads from this source by itself, or through a reader such
+    /// as one that unpacks data. An `io::Error` that is not one of the source means that the file
+    /// is cut or damaged.
     ///
     /// # Errors
     ///
@@ -154,7 +178,11 @@ impl<'a> Source<'a> {
     pub fn settle_io<T>(&mut self, result: io::Result<T>) -> Result<T> {
         self.settle(result.map_err(|error| match error.kind() {
             io::ErrorKind::UnexpectedEof => Error::EndMissing,
-            _ => Error::damaged("it leads to a place that is not in the file"),
+            // Others put a message into an error of this kind, and mean their data.
+            io::ErrorKind::InvalidInput if error.get_ref().is_none() => {
+                Error::damaged("it leads to a place that is not in the file")
+            }
+            _ => Error::damaged("its data has a wrong form"),
         }))
     }
 
@@ -173,12 +201,17 @@ impl<'a> Source<'a> {
         }
     }
 
-    fn fill(&mut self) -> io::Result<()> {
-        if self.is_stopped || self.stop.is_stopped() {
-            self.is_stopped = true;
+    fn look_for_stop(&mut self) -> io::Result<()> {
+        self.is_stopped |= self.stop.is_stopped();
+        if self.is_stopped {
             return Err(io::Error::other("the work was stopped"));
         }
-        if self.has_failed {
+        Ok(())
+    }
+
+    fn fill(&mut self) -> io::Result<()> {
+        self.look_for_stop()?;
+        if self.failure.is_some() {
             return Err(io::Error::other("the source failed before"));
         }
         if self.next >= self.buffer.len() {
@@ -187,7 +220,11 @@ impl<'a> Source<'a> {
             (self.start, self.next, self.open) = (place, 0, 0);
             if let Err(error) = self.read_block(place) {
                 self.buffer.clear();
-                return Err(self.fail(error));
+                return Err(if self.is_stopped {
+                    error
+                } else {
+                    self.fail(error)
+                });
             }
         }
         self.open = self.buffer.len().min(self.next + Self::STEP);
@@ -195,26 +232,46 @@ impl<'a> Source<'a> {
     }
 
     fn read_block(&mut self, place: u64) -> io::Result<()> {
-        if self.input_at != Some(place) {
-            self.input_at = None;
-            self.input.seek(SeekFrom::Start(place))?;
+        let is_there = self.input_at == Some(place);
+        self.input_at = None;
+        if !is_there && let Err(error) = self.input.seek(SeekFrom::Start(place)) {
+            return self.no_bytes_at(place, error);
         }
         self.buffer.resize(Self::BLOCK, 0);
-        let count = loop {
+        let read = loop {
             match self.input.read(&mut self.buffer) {
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                result => break result?,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => self.look_for_stop()?,
+                read => break read,
             }
+        };
+        let count = match read {
+            Err(error) if error.kind() == io::ErrorKind::InvalidInput => {
+                self.buffer.clear();
+                return self.no_bytes_at(place, error);
+            }
+            read => read?,
         };
         self.buffer.truncate(count);
         self.input_at = place.checked_add(count as u64);
         Ok(())
     }
 
+    /// A system refuses a place that is far behind the end, and a damaged file can lead to one.
+    /// Then there are no bytes, and the source is still good.
+    fn no_bytes_at(&mut self, place: u64, error: io::Error) -> io::Result<()> {
+        match self.input.seek(SeekFrom::End(0)) {
+            Ok(end) if place > end => Ok(()),
+            _ => Err(error),
+        }
+    }
+
     /// Keeps the error, and gives another one for the decoder.
     fn fail(&mut self, error: io::Error) -> io::Error {
-        self.has_failed = true;
-        self.failure = Some(error);
+        self.failure = Some(Failure {
+            kind: error.kind(),
+            text: error.to_string(),
+            error: Some(error),
+        });
         io::Error::other("the source failed")
     }
 }
@@ -235,7 +292,7 @@ impl Read for Source<'_> {
         while !bytes.is_empty() {
             let count = self.read(bytes)?;
             if count == 0 {
-                self.was_too_short = true;
+                self.is_too_short = true;
                 return Err(io::ErrorKind::UnexpectedEof.into());
             }
             bytes = &mut bytes[count..];
@@ -263,7 +320,7 @@ impl Seek for Source<'_> {
             SeekFrom::Start(place) => Some(place),
             SeekFrom::Current(by) => self.position().checked_add_signed(by),
             SeekFrom::End(by) => {
-                if self.has_failed {
+                if self.failure.is_some() {
                     return Err(io::Error::other("the source failed before"));
                 }
                 self.input_at = None;

@@ -266,3 +266,196 @@ fn an_interrupted_read_is_tried_again() {
     let mut source = Source::new(Interrupted(Input::new(1000), false), &stop);
     assert_eq!(source.head(1000).unwrap().len(), 1000);
 }
+
+/// A system refuses to go to a place that is far behind the end of a file.
+struct System {
+    input: Input,
+    most: u64,
+}
+
+impl Read for System {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        self.input.read(bytes)
+    }
+}
+
+impl Seek for System {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        match to {
+            SeekFrom::Start(place) if place > self.most => Err(io::ErrorKind::InvalidInput.into()),
+            to => self.input.seek(to),
+        }
+    }
+}
+
+#[test]
+fn a_place_far_behind_the_end_is_a_fault_of_the_file() {
+    let path = std::env::temp_dir().join(format!("uturis-source-{}", std::process::id()));
+    std::fs::write(&path, [7; 1000]).unwrap();
+    let file = std::fs::File::open(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    let system = System {
+        input: Input::new(1000),
+        most: 1 << 40,
+    };
+    let inputs: [Box<dyn Both>; 2] = [Box::new(file), Box::new(system)];
+    for input in inputs {
+        let stop = Stop::new();
+        let mut source = Source::new(input, &stop);
+        for place in [1000, 1 << 41, 1 << 62, u64::MAX] {
+            source.seek(SeekFrom::Start(place)).unwrap();
+            let read = source.read_exact(&mut [0; 4]);
+            let result = source.settle_io(read);
+            assert!(
+                matches!(result, Err(Error::EndMissing)),
+                "{place}: {result:?}"
+            );
+        }
+        // The source is still good.
+        assert_eq!(source.head(1000).unwrap().len(), 1000);
+    }
+
+    // The same error for a place in the file comes from the source.
+    let system = System {
+        input: Input::new(1000),
+        most: 100,
+    };
+    let stop = Stop::new();
+    let mut source = Source::new(system, &stop);
+    source.seek(SeekFrom::Start(500)).unwrap();
+    let read = source.read_exact(&mut [0; 4]);
+    assert!(matches!(source.settle_io(read), Err(Error::Read(_))));
+}
+
+trait Both: Read + Seek {}
+
+impl<R: Read + Seek> Both for R {}
+
+#[test]
+fn a_source_that_failed_once_gives_no_other_answer() {
+    let stop = Stop::new();
+    let mut input = Input::new(300_000);
+    input.good = 131_072;
+    let mut source = Source::new(&mut input, &stop);
+    let first = sum(&mut source, 200_000, false);
+    let Err(Error::Read(first)) = source.settle(first) else {
+        panic!("the error is lost");
+    };
+    assert!(first.get_ref().unwrap().is::<ArchiveChanged>());
+    // A second decoder, one that is content, and one that reads nothing.
+    for (count, is_content) in [(10, false), (10, true), (0, true)] {
+        let next = sum(source.restart(), count, is_content);
+        let Err(Error::Read(next)) = source.settle(next) else {
+            panic!("the error is lost for the next decoder");
+        };
+        assert_eq!(next.kind(), first.kind());
+        assert_eq!(next.to_string(), "the archive changed");
+    }
+    drop(source);
+    assert_eq!(input.failures, 1);
+}
+
+#[test]
+fn a_stop_that_only_the_decoder_noticed_is_no_damage() {
+    let stop = Stop::new();
+    let mut source = Source::new(Input::new(1000), &stop);
+    assert!(sum(&mut source, 1000, false).is_ok());
+    stop.stop();
+    // The work was ready before the stop.
+    assert!(source.settle(Ok(())).is_ok());
+    let result = source.settle(Err::<(), _>(Error::damaged("the decoder was canceled")));
+    assert!(matches!(result, Err(Error::Stopped)), "{result:?}");
+
+    let stop = Stop::new().with_time_limit(Duration::ZERO);
+    let mut source = Source::new(Input::new(1000), &stop);
+    let result = source.settle(Err::<(), _>(Error::damaged("the decoder was canceled")));
+    assert!(matches!(result, Err(Error::OutOfTime)), "{result:?}");
+}
+
+#[test]
+fn a_stop_wins_over_an_error_of_the_source() {
+    let stop = Stop::new();
+    let mut input = Input::new(1000);
+    input.good = 0;
+    let mut source = Source::new(&mut input, &stop);
+    let result = sum(&mut source, 10, false);
+    stop.stop();
+    assert!(matches!(source.settle(result), Err(Error::Stopped)));
+}
+
+#[test]
+fn a_stop_is_noticed_inside_of_a_block() {
+    let stop = Stop::new();
+    let mut input = Input::new(100_000);
+    let mut source = Source::new(&mut input, &stop);
+    source.read_exact(&mut [0; 10]).unwrap();
+    stop.stop();
+    let mut rest = 0;
+    while source.read_exact(&mut [0]).is_ok() {
+        rest += 1;
+    }
+    // The documentation promises 4 KB. All bytes were already here.
+    assert!(rest < 4096, "{rest}");
+    drop(source);
+    assert_eq!(input.reads, [0]);
+}
+
+#[test]
+fn a_source_that_is_always_interrupted_can_be_stopped() {
+    struct Busy;
+    impl Read for Busy {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(io::ErrorKind::Interrupted.into())
+        }
+    }
+    impl Seek for Busy {
+        fn seek(&mut self, _: SeekFrom) -> io::Result<u64> {
+            Ok(0)
+        }
+    }
+    let (send, receive) = std::sync::mpsc::channel();
+    // In a thread of its own, because without the look for a stop it has no end.
+    std::thread::spawn(move || {
+        let stop = Stop::new().with_time_limit(Duration::from_millis(30));
+        let result = Source::new(Busy, &stop).head(4);
+        let _ = send.send(matches!(result, Err(Error::OutOfTime)));
+    });
+    assert_eq!(receive.recv_timeout(Duration::from_secs(20)), Ok(true));
+}
+
+#[test]
+fn a_reader_can_ask_whether_a_good_result_is_cut() {
+    let stop = Stop::new();
+    let mut source = Source::new(Input::new(1000), &stop);
+    // A decoder that fills the missing part.
+    let result = sum(&mut source, 1200, true);
+    assert!(source.settle(result).is_ok());
+    assert!(source.was_too_short());
+    let result = sum(source.restart(), 1000, true);
+    assert!(source.settle(result).is_ok());
+    assert!(!source.was_too_short());
+}
+
+#[test]
+fn wrong_data_and_a_wrong_place_have_their_own_texts() {
+    let stop = Stop::new();
+    let mut source = Source::new(Input::new(1000), &stop);
+    let mut text = |error: io::Error| {
+        source
+            .settle_io(Err::<(), _>(error))
+            .unwrap_err()
+            .to_string()
+    };
+    let form = "the file is damaged: its data has a wrong form";
+    let packed = |kind| io::Error::new(kind, "corrupt deflate stream");
+    assert_eq!(text(packed(io::ErrorKind::InvalidData)), form);
+    assert_eq!(text(packed(io::ErrorKind::InvalidInput)), form);
+    let place = source.seek(SeekFrom::Current(-1)).unwrap_err();
+    assert_eq!(
+        source
+            .settle_io(Err::<(), _>(place))
+            .unwrap_err()
+            .to_string(),
+        "the file is damaged: it leads to a place that is not in the file"
+    );
+}
