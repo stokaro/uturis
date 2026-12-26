@@ -7,7 +7,7 @@ mod common;
 use std::process::Command;
 
 use common::{
-    Large, black_and_white_tiff, black_png, decode_with, encode, gray_png, long_png,
+    Large, black_and_white_tiff, black_png, clear_png, decode_with, encode, gray_png, long_png,
     one_strip_tiff, scan, size,
 };
 use uturis_base::Limits;
@@ -91,6 +91,10 @@ fn a_large_picture_stays_within_the_memory_that_the_documentation_names() {
     ] {
         check(name, &bytes, 2048, "usual", (2048, 2048), 96);
     }
+
+    // With alpha, the sums for the averages need more.
+    let clear = clear_png(10_000);
+    check("PNG with alpha", &clear, 2048, "usual", (2048, 2048), 110);
 
     // As many pixels as the usual limit allows for a whole picture. They need 72 MiB.
     let whole = Large {

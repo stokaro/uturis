@@ -5,6 +5,7 @@ mod list;
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::io::{self, Read, Seek, SeekFrom};
+use std::ops::Not;
 use std::rc::Rc;
 
 use tiff::decoder::ifd::Value;
@@ -17,7 +18,7 @@ use crate::info::{Channels, Direction, Info, Profile, Resolution};
 use crate::pixels::{
     Decoded, Note, allow_gap, check_result, check_whole, data_error, depth, limit, rounded,
 };
-use crate::reduce::{Canvas, gray_alpha, same};
+use crate::reduce::{Canvas, Channel, gray_alpha, same};
 use crate::{Format, Size, whole};
 use fax::Damage;
 use frame::{Facts, FrameFile, Shared};
@@ -323,8 +324,8 @@ fn check_row(decoder: &mut PageDecoder<'_, '_>, limits: &Limits) -> Result<()> {
 }
 
 /// Refuses a page if a strip or tile of all colors together is over the limit, as for a file that
-/// stores the colors together. The decoder sees one color at a time.
-fn check_planes(decoder: &PageDecoder<'_, '_>, color: ColorType, limits: &Limits) -> Result<()> {
+/// stores the colors together. The decoder sees one color at a time. Gives the bytes of such a part.
+fn check_planes(decoder: &PageDecoder<'_, '_>, color: ColorType, limits: &Limits) -> Result<u64> {
     let (columns, rows) = decoder.chunk_data_dimensions(0);
     let pixels = u64::from(columns) * u64::from(rows);
     let bits = pixels.saturating_mul(u64::from(color.num_samples()) * u64::from(color.bit_depth()));
@@ -332,7 +333,7 @@ fn check_planes(decoder: &PageDecoder<'_, '_>, color: ColorType, limits: &Limits
     if bytes > limits.decoder_bytes {
         return Err(limit(LimitKind::DecoderBytes, limits.decoder_bytes, bytes));
     }
-    Ok(())
+    Ok(bytes)
 }
 
 /// How the pixels of a page are stored, if it can be read by its strips or tiles.
@@ -360,6 +361,8 @@ struct Head {
     bits: u8,
     /// How many colors are stored alone, each in strips or tiles of its own.
     planes: Option<u16>,
+    /// The bytes of a strip or tile of all these colors together.
+    plane_bytes: u64,
 }
 
 /// Whether the first number after the colors of a pixel is alpha.
@@ -404,6 +407,7 @@ fn read_head(page: &Page<'_, '_>) -> Result<Head> {
         .find_tag_unsigned::<u16>(Tag::PlanarConfiguration)
         .map_err(problem)?;
     let is_planar = planar == Some(PlanarConfiguration::Planar.to_u16()) && color.num_samples() > 1;
+    let mut plane_bytes = 0;
     if is_planar {
         let parts = decoder.find_tag_unsigned_vec::<u16>(Tag::ChromaSubsampling);
         // Without the entry, there is one pixel of these colors for four of the brightness.
@@ -412,13 +416,14 @@ fn read_head(page: &Page<'_, '_>) -> Result<Head> {
                 "a TIFF with fewer pixels for the colors, each stored alone",
             ));
         }
-        check_planes(&decoder, color, limits)?;
+        plane_bytes = check_planes(&decoder, color, limits)?;
     }
     Ok(Head {
         size: [width, height],
         form,
         bits: color.bit_depth(),
         planes: is_planar.then_some(color.num_samples()),
+        plane_bytes,
     })
 }
 
@@ -462,14 +467,32 @@ pub(crate) fn decode(
     };
     let [width, height] = head.size.map(u64::from);
     let bytes = width * height * form.channels();
+    let is_deep = head.keeps_deep_alpha(form, size, limits);
     // Two steps are better than one if there is enough memory: the average of a small result is the
-    // same as that of the other formats.
+    // same as that of the other formats. But the first step rounds to 8 bits.
     let size = match check_whole(head.size, bytes, limits) {
-        Ok(()) => Size::Full,
-        Err(_) => size,
+        Ok(()) if !is_deep => Size::Full,
+        _ => size,
     };
-    let decoded = read_parts(&page, &head, form, size, may_have_gaps);
+    let decoded = read_parts(&page, &head, form, size, is_deep, may_have_gaps);
     page.settle(decoded)
+}
+
+impl Head {
+    /// Whether the numbers of 16 bits stay until the averages. A color that is almost transparent
+    /// has its exact weight only then. It needs more memory, so a picture with a large strip or a
+    /// large result can lose it.
+    fn keeps_deep_alpha(&self, form: &Form, size: Size, limits: &Limits) -> bool {
+        let is_small = size.side() < self.size[0].max(self.size[1]);
+        if !is_small || form.channels() != 4 || self.bits != 16 {
+            return false;
+        }
+        let sums = Canvas::<4, u16>::sum_bytes(self.size, size.side());
+        // One color is in memory twice, while it goes to the others.
+        let planes = self.plane_bytes + self.plane_bytes / 4;
+        let most = limits.decoder_bytes;
+        sums <= most && sums.saturating_add(planes) <= most.saturating_mul(2)
+    }
 }
 
 impl Form {
@@ -482,7 +505,8 @@ impl Form {
         }
     }
 
-    /// The bytes of a row in a strip or tile, with at most 8 bits for each value.
+    /// The bytes of a row in a strip or tile, with at most 8 bits for each value. With 16 bits it is
+    /// the number of values.
     fn row_bytes(&self, columns: u32) -> usize {
         let columns = columns as usize;
         match self {
@@ -498,12 +522,13 @@ impl Form {
     }
 }
 
-/// Reads one page by its strips or tiles.
+/// Reads one page by its strips or tiles. `is_deep` is for alpha with 16 bits that stay.
 fn read_parts(
     page: &Page<'_, '_>,
     head: &Head,
     form: &Form,
     size: Size,
+    is_deep: bool,
     may_have_gaps: bool,
 ) -> Result<Decoded> {
     let limits = page.limits;
@@ -528,7 +553,7 @@ fn read_parts(
     // The readers of a row differ only in the form of its pixels.
     macro_rules! draw {
         ($channels:literal, $pixels:expr) => {{
-            let mut canvas = Canvas::<$channels>::new(head.size, size.side(), limits, stop)?;
+            let mut canvas = Canvas::<$channels, _>::new(head.size, size.side(), limits, stop)?;
             parts.each_row(|at, columns, row| {
                 canvas.add(at, 1, $pixels(row).take(columns as usize));
             })?;
@@ -541,13 +566,14 @@ fn read_parts(
             let step = 255 / ((1_u16 << bits) - 1) as u8;
             draw!(1, |row| few(row, *bits).map(|value| [value * step]))
         }
-        Form::Gray => draw!(1, same::<1>),
-        Form::GrayAlpha if facts.is_negative => draw!(4, |row| {
-            gray_alpha(row).map(|[red, green, blue, alpha]| [!red, !green, !blue, alpha])
-        }),
-        Form::GrayAlpha => draw!(4, gray_alpha),
-        Form::Rgb => draw!(3, same::<3>),
-        Form::Rgba => draw!(4, same::<4>),
+        Form::Gray => draw!(1, same::<1, u8>),
+        Form::GrayAlpha if facts.is_negative && is_deep => draw!(4, negative_gray_alpha::<u16>),
+        Form::GrayAlpha if facts.is_negative => draw!(4, negative_gray_alpha::<u8>),
+        Form::GrayAlpha if is_deep => draw!(4, gray_alpha::<u16>),
+        Form::GrayAlpha => draw!(4, gray_alpha::<u8>),
+        Form::Rgb => draw!(3, same::<3, u8>),
+        Form::Rgba if is_deep => draw!(4, same::<4, u16>),
+        Form::Rgba => draw!(4, same::<4, u8>),
         Form::Cmyk => draw!(3, cmyk),
         Form::YCbCr => draw!(3, ycbcr),
         Form::Palette(colors, bits) => draw!(3, |row| {
@@ -601,6 +627,35 @@ fn lost_lines(facts: &Facts, height: u32, may_have_gaps: bool) -> Result<Vec<Not
     Ok(notes)
 }
 
+/// The numbers of a strip or tile, in the form that a reader of its rows wants.
+trait FromFile: Channel + Default {
+    fn from_bytes(samples: Vec<u8>) -> Vec<Self>;
+    fn from_deep(samples: Vec<u16>) -> Vec<Self>;
+}
+
+impl FromFile for u8 {
+    fn from_bytes(samples: Vec<u8>) -> Vec<Self> {
+        samples
+    }
+
+    fn from_deep(samples: Vec<u16>) -> Vec<Self> {
+        samples.iter().map(|sample| rounded(*sample)).collect()
+    }
+}
+
+impl FromFile for u16 {
+    fn from_bytes(samples: Vec<u8>) -> Vec<Self> {
+        samples
+            .iter()
+            .map(|sample| Self::from(*sample) * 257)
+            .collect()
+    }
+
+    fn from_deep(samples: Vec<u16>) -> Vec<Self> {
+        samples
+    }
+}
+
 /// The strips or tiles of a page.
 struct Parts<'p, 'a, 's> {
     page: &'p Page<'a, 's>,
@@ -615,7 +670,7 @@ struct Parts<'p, 'a, 's> {
 
 impl<'a, 's: 'a> Parts<'_, 'a, 's> {
     /// Gives each row of each strip or tile with its place and the number of its pixels.
-    fn each_row(&mut self, mut draw: impl FnMut([u32; 2], u32, &[u8])) -> Result<()> {
+    fn each_row<S: FromFile>(&mut self, mut draw: impl FnMut([u32; 2], u32, &[S])) -> Result<()> {
         let [width, height] = self.size;
         let (part_width, part_height) = self.decoders[0].chunk_dimensions();
         if part_width == 0 || part_height == 0 {
@@ -646,8 +701,8 @@ impl<'a, 's: 'a> Parts<'_, 'a, 's> {
         Ok(())
     }
 
-    /// The columns of a strip or tile that belong to the picture, and its pixels with 8 bits.
-    fn read(&mut self, index: u32) -> Result<(u32, Vec<u8>)> {
+    /// The columns of a strip or tile that belong to the picture, and its pixels.
+    fn read<S: FromFile>(&mut self, index: u32) -> Result<(u32, Vec<S>)> {
         let limits = self.page.limits;
         let problem = |error| tiff_error(error, limits);
         let mut columns = 0;
@@ -656,10 +711,8 @@ impl<'a, 's: 'a> Parts<'_, 'a, 's> {
         for (plane, decoder) in self.decoders.iter_mut().enumerate() {
             (columns, _) = decoder.chunk_data_dimensions(index);
             let samples = match decoder.read_chunk(index).map_err(problem)? {
-                DecodingResult::U8(samples) => samples,
-                DecodingResult::U16(samples) => {
-                    samples.iter().map(|sample| rounded(*sample)).collect()
-                }
+                DecodingResult::U8(samples) => S::from_bytes(samples),
+                DecodingResult::U16(samples) => S::from_deep(samples),
                 _ => return Err(rare_colors()),
             };
             let end = decoder.inner().finish();
@@ -668,7 +721,7 @@ impl<'a, 's: 'a> Parts<'_, 'a, 's> {
                 return Ok((columns, samples));
             }
             // One color after the other, so that they are not twice in the memory.
-            pixels.resize(samples.len() * count, 0);
+            pixels.resize(samples.len() * count, S::default());
             for (pixel, sample) in pixels.chunks_exact_mut(count).zip(samples) {
                 pixel[plane] = sample;
             }
@@ -727,16 +780,24 @@ fn few(row: &[u8], bits: u8) -> impl Iterator<Item = u8> + '_ {
     })
 }
 
+/// Gray where the highest number is black, with alpha, as RGBA.
+fn negative_gray_alpha<S>(row: &[S]) -> impl Iterator<Item = [S; 4]> + '_
+where
+    S: Copy + Not<Output = S>,
+{
+    gray_alpha(row).map(|[red, green, blue, alpha]| [!red, !green, !blue, alpha])
+}
+
 /// The conversion the image crate uses for a TIFF it decodes whole.
 fn cmyk(row: &[u8]) -> impl Iterator<Item = [u8; 3]> + '_ {
-    same::<4>(row).map(|[cyan, magenta, yellow, black]| {
+    same::<4, u8>(row).map(|[cyan, magenta, yellow, black]| {
         let key = 1.0 - f32::from(black) / 255.0;
         [cyan, magenta, yellow].map(|ink| ((255.0 - f32::from(ink)) * key) as u8)
     })
 }
 
 fn ycbcr(row: &[u8]) -> impl Iterator<Item = [u8; 3]> + '_ {
-    same::<3>(row).map(|color| {
+    same::<3, u8>(row).map(|color| {
         let [light, blue, red] = color.map(f32::from);
         let (blue, red) = (blue - 128.0, red - 128.0);
         let green = light - 0.344_136 * blue - 0.714_136 * red;
@@ -791,7 +852,8 @@ mod tests {
     use std::io::Cursor;
 
     use super::*;
-    use crate::samples::{SIZE, opaque_result, pixel, result};
+    use crate::pixels;
+    use crate::samples::{SIZE, average, opaque_result, pixel, result};
     use image::{DynamicImage, GenericImageView as _, ImageFormat, RgbImage};
 
     fn reduced(bytes: &[u8], side: u32, may_have_gaps: bool, stop: &Stop) -> Result<Decoded> {
@@ -805,6 +867,7 @@ mod tests {
             &head,
             head.form.as_ref().unwrap(),
             Size::Within(side),
+            false,
             may_have_gaps,
         );
         page.settle(decoded)
@@ -1144,6 +1207,116 @@ mod tests {
         }
     }
 
+    /// Both ways to a small result, each with gray that counts from black and from white.
+    #[test]
+    fn gray_with_alpha_can_be_made_smaller() {
+        let mut few = Limits::default();
+        few.pixels = u64::from(SIZE[0] * SIZE[1]) - 1;
+        // Too few bytes for the sums, but enough for the picture.
+        let mut narrow = Limits::default();
+        narrow.decoder_bytes = u64::from(SIZE[0] * SIZE[1]) * 4;
+        for (bits, photometric) in [(8, 1), (8, 0), (16, 1), (16, 0)] {
+            let turned = |gray: u8| if photometric == 0 { !gray } else { gray };
+            let mut data = Vec::new();
+            for (y, x) in (0..SIZE[1]).flat_map(|y| (0..SIZE[0]).map(move |x| (y, x))) {
+                let [gray, _, _, alpha] = pixel(x, y);
+                for sample in [turned(gray), alpha] {
+                    data.extend(std::iter::repeat_n(sample, bits as usize / 8));
+                }
+            }
+            let entries = [
+                (256, SIZE[0]),
+                (257, SIZE[1]),
+                (258, bits),
+                (259, 1),
+                (262, photometric),
+                (277, 2),
+                (278, SIZE[1]),
+                (338, 2),
+            ];
+            let bytes = raw_tiff(&entries, &[data], false);
+            for (side, limits) in [
+                (20, Limits::default()),
+                (20, few),
+                (7, Limits::default()),
+                (7, few),
+                (60, narrow),
+            ] {
+                let stop = Stop::new();
+                let mut source = Source::new(Cursor::new(&bytes), &stop);
+                let size = Size::Within(side);
+                let decoded = decode(&mut source, None, size, &limits, false).unwrap();
+                let picture = pixels::finish(decoded, Gap::Damaged, size, &stop).unwrap();
+                let wanted = average(side, |x, y| {
+                    let [gray, _, _, alpha] = pixel(x, y);
+                    [gray, gray, gray, alpha]
+                });
+                assert_eq!((picture.width, picture.height), wanted.dimensions());
+                let numbers = picture.pixels.as_bytes().iter().zip(wanted.as_bytes());
+                for (found, wanted) in numbers {
+                    let tolerance = if bits == 16 { 1 } else { 0 };
+                    assert!(
+                        found.abs_diff(*wanted) <= tolerance,
+                        "{bits} bits, from {photometric}, side {side}: {found} and not {wanted}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Colors that are stored alone, with 16 bits and an alpha that is 0 with 8 bits.
+    #[test]
+    fn a_low_alpha_of_16_bits_counts_if_there_is_enough_memory() {
+        let planes = [40_000_u16, 257, 65_535, 100].map(|sample| {
+            let odd = if sample == 100 { 100 } else { 0 };
+            let pixels = (0..SIZE[0] * SIZE[1]).flat_map(|at| {
+                let sample = if at % 2 == 0 { sample } else { odd };
+                sample.to_le_bytes()
+            });
+            pixels.collect::<Vec<u8>>()
+        });
+        let entries = [
+            (256, SIZE[0]),
+            (257, SIZE[1]),
+            (258, 16),
+            (259, 1),
+            (262, 2),
+            (277, 4),
+            (278, SIZE[1]),
+            (284, 2),
+            (338, 2),
+        ];
+        let bytes = raw_tiff(&entries, &planes, false);
+        let stop = Stop::new();
+        let mut source = Source::new(Cursor::new(&bytes), &stop);
+        let size = Size::Within(1);
+        let decoded = decode(&mut source, None, size, &Limits::default(), false).unwrap();
+        let picture = pixels::finish(decoded, Gap::Damaged, size, &stop).unwrap();
+        // One pixel more has the color than not.
+        assert_eq!(picture.pixels.as_bytes(), [78, 1, 128, 0]);
+
+        let limits = Limits::default();
+        let head = |bits, planes: Option<u16>| Head {
+            size: [3540, 3540],
+            form: Some(Form::Rgba),
+            bits,
+            planes,
+            plane_bytes: planes.map_or(0, |_| 3540 * 3540 * 8),
+        };
+        for (head, form, side, wanted) in [
+            (head(16, None), Form::Rgba, 2500, true),
+            (head(16, None), Form::Rgba, 2600, false),
+            (head(16, Some(4)), Form::Rgba, 2048, true),
+            (head(16, Some(4)), Form::Rgba, 2500, false),
+            (head(16, None), Form::Rgba, 3540, false),
+            (head(8, None), Form::Rgba, 2048, false),
+            (head(16, None), Form::Rgb, 2048, false),
+        ] {
+            let is_deep = head.keeps_deep_alpha(&form, Size::Within(side), &limits);
+            assert_eq!(is_deep, wanted, "{form:?} within {side}, {:?}", head.planes);
+        }
+    }
+
     #[test]
     fn a_stop_ends_the_rows_of_a_strip() {
         let bytes = strips(SIZE[1]);
@@ -1161,7 +1334,7 @@ mod tests {
             lost: Lost::default(),
         };
         let mut rows = 0;
-        let result = parts.each_row(|_, _, _| {
+        let result = parts.each_row(|_, _, _: &[u8]| {
             rows += 1;
             if rows == 5 {
                 stop.stop();

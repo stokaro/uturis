@@ -351,6 +351,17 @@ pub fn black_png(side: u32) -> Vec<u8> {
     png_of_rows(info, flate2::Compression::best(), rows)
 }
 
+/// A PNG with 16 bits and alpha, half transparent in one color.
+pub fn clear_png(side: u32) -> Vec<u8> {
+    let mut info = png::Info::with_size(side, side);
+    info.color_type = png::ColorType::Rgba;
+    info.bit_depth = png::BitDepth::Sixteen;
+    let mut row = vec![0];
+    row.extend([200, 0, 90, 0, 30, 0, 128, 0].repeat(side as usize));
+    let rows = (0..side).map(|_| row.clone());
+    png_of_rows(info, flate2::Compression::fast(), rows)
+}
+
 /// The rows begin with the byte for their filter.
 fn png_of_rows(
     info: png::Info<'_>,
