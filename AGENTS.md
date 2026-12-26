@@ -39,6 +39,8 @@ git worktree add .claude/worktrees/<task> -b <branch> origin/main
 
 A pull request closes an issue and does only what the issue asks. Fill in the [template](.github/pull_request_template.md), and answer the question about the origin of the code truthfully. Say what you ran and what you did not. The title becomes the subject of the commit on `main`.
 
+The people and agents of ArcForge and those of Depaper review each other's work here. No pull request is merged without a review from the other side. The review is a comment in the pull request: what was read and tried, the findings, and at the end "ready" or what has to change. The author's side repairs and merges, when the review says "ready" and CI is green. If more than small things change after the review, the reviewer looks at the difference.
+
 ## Writing
 
 Use plain American English in code, comments, documentation, issues and pull requests: short sentences with concrete nouns, for readers whose first language is not English. Say what is true now, and mark plans as plans.
