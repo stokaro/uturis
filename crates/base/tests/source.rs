@@ -1,7 +1,7 @@
 //! A source, and the errors that it keeps apart.
 
 use std::fmt;
-use std::io::{self, BufRead, Cursor, Read, Seek, SeekFrom};
+use std::io::{self, BufRead, BufReader, Cursor, Read, Seek, SeekFrom};
 use std::time::Duration;
 
 use uturis_base::{Error, Result, Source, Stop};
@@ -124,16 +124,52 @@ fn a_missing_end_and_damage_are_told_apart() {
     ));
     let result = sum(source.restart(), 1000, false);
     assert!(source.settle(result).is_ok());
-    // A decoder can look behind the end and be content.
-    assert!(source.fill_buf().unwrap().is_empty());
-    assert!(source.settle(Ok(())).is_ok());
-
     // The same without a decoder.
     source.seek(SeekFrom::Start(998)).unwrap();
     let read = source.read_exact(&mut [0; 3]);
     assert!(matches!(source.settle_io(read), Err(Error::EndMissing)));
     let seek = source.seek(SeekFrom::Current(-2000));
     assert!(matches!(source.settle_io(seek), Err(Error::Damaged { .. })));
+}
+
+/// Many decoders read the whole file, or look for its end, before they find a wrong checksum.
+#[test]
+fn a_decoder_that_only_finds_the_end_can_still_report_damage() {
+    let ways: [fn(&mut Source<'_>); 5] = [
+        |source| {
+            source.read_to_end(&mut Vec::new()).unwrap();
+        },
+        |source| while source.read(&mut [0; 700]).unwrap() > 0 {},
+        |source| {
+            BufReader::new(source).read_to_end(&mut Vec::new()).unwrap();
+        },
+        |source| {
+            source.read_exact(&mut [0; 1000]).unwrap();
+            assert!(source.fill_buf().unwrap().is_empty());
+        },
+        |source| {
+            source.seek(SeekFrom::Start(5000)).unwrap();
+            assert_eq!(source.read(&mut [0; 8]).unwrap(), 0);
+        },
+    ];
+    for (number, read) in ways.into_iter().enumerate() {
+        let stop = Stop::new();
+        let mut source = Source::new(Input::new(1000), &stop);
+        read(&mut source);
+        let result = source.settle(Err::<(), _>(Error::damaged("its checksum is wrong")));
+        assert!(
+            matches!(result, Err(Error::Damaged { .. })),
+            "{number}: {result:?}"
+        );
+        read(source.restart());
+        assert!(source.settle(Ok(())).is_ok(), "{number}");
+    }
+
+    // A decoder that says itself that the end is missing keeps its answer.
+    let stop = Stop::new();
+    let mut source = Source::new(Input::new(1000), &stop);
+    let result = BufReader::new(&mut source).read_exact(&mut [0; 1001]);
+    assert!(matches!(source.settle_io(result), Err(Error::EndMissing)));
 }
 
 #[test]

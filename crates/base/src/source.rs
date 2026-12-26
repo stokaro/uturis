@@ -35,6 +35,21 @@ impl<R: Read + Seek> Input for R {}
 /// assert!(matches!(read(b"12"), Err(Error::EndMissing)));
 /// ```
 ///
+/// # What it cannot tell
+///
+/// The end is missing if a decoder asked for a number of bytes with `read_exact`, and the file has
+/// fewer. A decoder that only finds the end proves nothing: many read a whole file first, and then
+/// find a wrong checksum. So these cases are [`Error::Damaged`], although the end can be missing:
+///
+/// - The decoder uses `read` or `fill_buf` alone, or has a buffer of its own around the source. If
+///   its error says that the data ends too early, give [`Error::EndMissing`] to [`Source::settle`].
+/// - The decoder finds a mistake before it comes to the end.
+///
+/// And a complete file with a wrong length inside leads a decoder behind the end. This looks like a
+/// missing end. A reader that knows how its format ends has to look there.
+///
+/// # How it reads
+///
 /// It reads blocks of 128 KB and keeps one of them, so a decoder can go back by a few bytes without
 /// another read. A decoder gets 4 KB at a time, with a look for a stop before each. After an error
 /// it reads nothing more.
@@ -53,6 +68,7 @@ pub struct Source<'a> {
     failure: Option<io::Error>,
     has_failed: bool,
     is_stopped: bool,
+    /// A decoder asked for a number of bytes, and there were fewer.
     was_too_short: bool,
 }
 
@@ -109,7 +125,7 @@ impl<'a> Source<'a> {
     /// Puts the real reason into the result of a decoder that read from this source.
     ///
     /// It counts also if the decoder was content, because some go on after a failed read. A result
-    /// that is damaged after a read behind the end becomes [`Error::EndMissing`].
+    /// that is damaged becomes [`Error::EndMissing`] if a `read_exact` got too few bytes.
     ///
     /// # Errors
     ///
@@ -214,13 +230,24 @@ impl Read for Source<'_> {
         self.consume(count);
         Ok(count)
     }
+
+    fn read_exact(&mut self, mut bytes: &mut [u8]) -> io::Result<()> {
+        while !bytes.is_empty() {
+            let count = self.read(bytes)?;
+            if count == 0 {
+                self.was_too_short = true;
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+            bytes = &mut bytes[count..];
+        }
+        Ok(())
+    }
 }
 
 impl BufRead for Source<'_> {
     fn fill_buf(&mut self) -> io::Result<&[u8]> {
         if self.next >= self.open {
             self.fill()?;
-            self.was_too_short |= self.buffer.is_empty();
         }
         Ok(&self.buffer[self.next..self.open])
     }
