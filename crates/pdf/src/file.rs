@@ -3,6 +3,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::sync::Arc;
 
 use hayro::hayro_syntax::limits::{MAX_PAGES, MAX_STREAM};
+use hayro::hayro_syntax::page::Page;
 use hayro::hayro_syntax::{DecryptionError, LoadPdfError, Pdf, PdfData};
 use hayro_font::FontResolverFn;
 use uturis_base::{Error, Gap, LimitKind, Limits, Picture, Result, Source, Stop};
@@ -104,7 +105,7 @@ impl PdfFile {
             });
         }
         if pdf.pages().is_empty() {
-            return Err(if pdf.is_repaired() {
+            return Err(if pdf.is_repaired() || !pdf.pages().is_count_known() {
                 unreadable(pdf.data(), "no page of the PDF can be found")
             } else {
                 Error::NoSuchPage { index: 0, count: 0 }
@@ -124,28 +125,52 @@ impl PdfFile {
         self.pdf.pages().len() as u32
     }
 
-    /// Why pages can be missing, if they can.
+    /// Why the number of pages is not sure, if it is not. Then pages can be missing, and the others
+    /// can have a wrong number.
     ///
-    /// The list of objects or that of the pages could not be read, so the crate searched the file
-    /// for them. Mostly it finds all. A page that is there can also be an older version of it.
+    /// A single page that cannot be read is no reason for this. It keeps its number, and
+    /// [`PdfFile::page_size`] and [`PdfFile::draw`] give an error for it.
+    ///
+    /// - [`Gap::Damaged`]: the list of the pages is damaged. It has fewer pages than it says, or there
+    ///   is none, and the crate searched the file for pages.
+    /// - [`Gap::EndMissing`]: the same in a file without its end. The end can also have a newer list
+    ///   of the pages.
     #[must_use]
     pub fn pages_gap(&self) -> Option<Gap> {
-        self.pdf.is_repaired().then(|| {
-            if has_end(self.pdf.data().as_ref()) {
-                Gap::Damaged
-            } else {
-                Gap::EndMissing
-            }
-        })
+        let is_known = self.pdf.pages().is_count_known();
+        if !has_end(self.pdf.data().as_ref()) && (!is_known || self.pdf.is_repaired()) {
+            Some(Gap::EndMissing)
+        } else {
+            (!is_known).then_some(Gap::Damaged)
+        }
     }
 
     /// The size of an upright page.
     ///
     /// # Errors
     ///
-    /// [`Error::NoSuchPage`], or [`Error::Damaged`] if the size is not possible.
+    /// - [`Error::NoSuchPage`]
+    /// - [`Error::Damaged`]: the page cannot be read, or its size is not possible.
+    /// - [`Error::EndMissing`]: the page cannot be read, and the file has no end.
     pub fn page_size(&self, index: u32) -> Result<PageSize> {
-        draw::page_size(draw::page(&self.pdf, index)?)
+        draw::page_size(self.page(index)?)
+    }
+
+    fn page(&self, index: u32) -> Result<&Page<'_>> {
+        let pages = self.pdf.pages();
+        match pages.get(index as usize) {
+            None => Err(Error::NoSuchPage {
+                index,
+                count: self.pages(),
+            }),
+            Some(page) if page.is_broken() => Err(self.lost("the page cannot be read")),
+            Some(page) => Ok(page),
+        }
+    }
+
+    /// Why something in the file is not there.
+    fn lost(&self, what: &'static str) -> Error {
+        unreadable(self.pdf.data(), what)
     }
 
     /// Draws the contents of a page on white. The result has the colors sRGB, as [`Pixels::Rgb`].
@@ -157,15 +182,20 @@ impl PdfFile {
     ///
     /// # Errors
     ///
-    /// [`Error::NoSuchPage`], [`Error::Damaged`], [`Error::OutOfTime`], [`Error::Stopped`], or
-    /// [`Error::Limit`] with a kind of the [list of limits](crate#limits).
+    /// - Those of [`PdfFile::page_size`]. The contents of the page can be lost too.
+    /// - [`Error::Limit`] with a kind of the [list of limits](crate#limits).
+    /// - [`Error::OutOfTime`] and [`Error::Stopped`].
     pub fn draw(&mut self, request: &Request, stop: &Stop) -> Result<Picture> {
-        let page = draw::page(&self.pdf, request.page)?;
+        let page = self.page(request.page)?;
         let plan = draw::Plan::new(page, request, &self.limits)?;
         let (picture, contents) = work::run(stop, || {
+            if draw::has_lost_contents(page) {
+                return None;
+            }
             let picture = draw::draw(page, &plan, &self.fonts);
-            (picture, page.page_stream().map_or(0, <[u8]>::len))
-        })?;
+            Some((picture, page.page_stream().map_or(0, <[u8]>::len)))
+        })?
+        .ok_or_else(|| self.lost("the contents of the page cannot be read"))?;
 
         // A page keeps its contents as long as the document is open.
         self.contents = self.contents.saturating_add(contents);

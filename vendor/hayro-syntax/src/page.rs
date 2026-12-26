@@ -42,6 +42,8 @@ impl PagesContext<'_> {
 /// A structure holding the pages of a PDF document.
 pub struct Pages<'a> {
     pages: Vec<Page<'a>>,
+    // Uturis: see `is_count_known`.
+    is_count_known: bool,
     xref: &'a XRef,
 }
 
@@ -53,9 +55,13 @@ impl<'a> Pages<'a> {
     ) -> Option<Self> {
         let mut pages = vec![];
         let pages_ctx = PagesContext::new();
-        resolve_pages(pages_dict, &mut pages, pages_ctx, ctx)?;
+        let is_count_known = resolve_pages(pages_dict, &mut pages, pages_ctx, ctx)?;
 
-        Some(Self { pages, xref })
+        Some(Self {
+            pages,
+            is_count_known,
+            xref,
+        })
     }
 
     pub(crate) fn new_brute_force(ctx: &ReaderContext<'a>, xref: &'a XRef) -> Option<Self> {
@@ -77,7 +83,17 @@ impl<'a> Pages<'a> {
             return None;
         }
 
-        Some(Self { pages, xref })
+        Some(Self {
+            pages,
+            is_count_known: false,
+            xref,
+        })
+    }
+
+    /// Uturis: whether the document has as many pages as this, and each one is at its place. If
+    /// not, some are missing, and nobody knows how many or where.
+    pub fn is_count_known(&self) -> bool {
+        self.is_count_known
     }
 
     /// Return the xref table (of the document the pages belong to).
@@ -97,10 +113,16 @@ impl<'a> Deref for Pages<'a> {
 struct PageTreeFrame<'a> {
     kids: ArrayIter<'a>,
     ctx: PagesContext<'a>,
+    // Uturis: the number of pages in the document, before those of this node.
+    start: usize,
+    // Uturis: the places of the kids that can't be read. Each one is a page or a node with pages.
+    broken: Vec<usize>,
+    // Uturis: how many pages the node says that it has.
+    count: Option<usize>,
 }
 
 impl<'a> PageTreeFrame<'a> {
-    fn new(dict: &Dict<'a>, mut ctx: PagesContext<'a>) -> Option<Self> {
+    fn new(dict: &Dict<'a>, mut ctx: PagesContext<'a>, start: usize) -> Option<Self> {
         ctx.media_box = dict.get::<Rect>(MEDIA_BOX).or(ctx.media_box);
         ctx.crop_box = dict.get::<Rect>(CROP_BOX).or(ctx.crop_box);
         ctx.rotate = dict.get::<i32>(ROTATE).or(ctx.rotate);
@@ -111,23 +133,79 @@ impl<'a> PageTreeFrame<'a> {
         Some(Self {
             kids: dict.get::<Array<'a>>(KIDS)?.raw_iter(),
             ctx,
+            start,
+            broken: vec![],
+            count: page_count(dict),
         })
+    }
+
+    /// Uturis: keeps a place for a kid that can't be read.
+    fn add_broken(&mut self, entries: &mut Vec<Page<'a>>, reader_ctx: &ReaderContext<'a>) {
+        self.broken.push(entries.len());
+        entries.push(Page::broken(&self.ctx, reader_ctx));
+    }
+
+    /// Uturis: gives the pages that can't be read their places, by the count of the node. Such a
+    /// kid can be a node with many pages, or no page at all. Returns whether the number of pages in
+    /// this node is known then.
+    fn close(self, entries: &mut Vec<Page<'a>>, reader_ctx: &ReaderContext<'a>) -> bool {
+        let found = entries.len() - self.start;
+        let Some(count) = self.count else {
+            return self.broken.is_empty();
+        };
+
+        if count == found {
+            return true;
+        }
+        if count + self.broken.len() == found {
+            for place in self.broken.iter().rev() {
+                entries.remove(*place);
+            }
+            return true;
+        }
+        if count < found {
+            // The number is wrong, and no page is lost.
+            return self.broken.is_empty();
+        }
+
+        // With several of them, nobody knows which one has more than one page.
+        let place = match self.broken[..] {
+            [place] => place,
+            [] if found == 0 => self.start,
+            _ => return false,
+        };
+        let missing = (found..count).map(|_| Page::broken(&self.ctx, reader_ctx));
+        entries.splice(place..place, missing);
+        true
     }
 }
 
+/// Uturis: the pages that a node of the page tree says that it has.
+fn page_count(dict: &Dict<'_>) -> Option<usize> {
+    let count = dict.get::<i32>(COUNT)?;
+    usize::try_from(count)
+        .ok()
+        .filter(|count| *count <= limits::MAX_PAGES)
+}
+
+/// Uturis: a kid that can't be read keeps a place. Returns whether the document has as many pages
+/// as `entries`.
 fn resolve_pages<'a>(
     pages_dict: &Dict<'a>,
     entries: &mut Vec<Page<'a>>,
     ctx: PagesContext<'a>,
     reader_ctx: &ReaderContext<'a>,
-) -> Option<()> {
+) -> Option<bool> {
     let mut visited = FxHashSet::default();
+    // Uturis: a page that is listed twice is there twice. Only nodes can lead back to themselves.
+    let mut leaves = FxHashSet::default();
 
     if let Some(id) = pages_dict.obj_id() {
         visited.insert(id);
     }
 
-    let mut stack = vec![PageTreeFrame::new(pages_dict, ctx)?];
+    let mut stack = vec![PageTreeFrame::new(pages_dict, ctx, 0)?];
+    let mut has_unknown = false;
 
     while let Some(frame) = stack.last_mut() {
         limits::check();
@@ -136,14 +214,19 @@ fn resolve_pages<'a>(
         }
 
         let Some(kid) = frame.kids.next() else {
-            stack.pop();
+            if frame.kids.is_cut() {
+                frame.add_broken(entries, reader_ctx);
+            }
+            if let Some(frame) = stack.pop() {
+                has_unknown |= !frame.close(entries, reader_ctx);
+            }
 
             continue;
         };
 
         let dict = match kid {
             MaybeRef::Ref(id) => {
-                if !visited.insert(id.into()) {
+                if !visited.insert(id.into()) && !leaves.contains(&id.into()) {
                     continue;
                 }
 
@@ -155,13 +238,18 @@ fn resolve_pages<'a>(
         };
 
         let Some(dict) = dict else {
+            frame.add_broken(entries, reader_ctx);
             continue;
         };
 
         match dict.get::<Name<'_>>(TYPE).as_deref() {
             Some(PAGES) => {
-                if let Some(child) = PageTreeFrame::new(&dict, frame.ctx.clone()) {
+                if let Some(child) = PageTreeFrame::new(&dict, frame.ctx.clone(), entries.len()) {
                     stack.push(child);
+                } else if let Some(count) = page_count(&dict) {
+                    entries.extend((0..count).map(|_| Page::broken(&frame.ctx, reader_ctx)));
+                } else {
+                    frame.add_broken(entries, reader_ctx);
                 }
             }
             // Lenient: treat a missing or unknown `Type` as a page (corpus 0083781).
@@ -169,11 +257,19 @@ fn resolve_pages<'a>(
                 if let Some(page) = Page::new(&dict, &frame.ctx, reader_ctx, false) {
                     entries.push(page);
                 }
+                leaves.extend(dict.obj_id());
             }
         }
     }
 
-    Some(())
+    let is_count_known = match page_count(pages_dict) {
+        // A document with more pages than it says has lost none.
+        Some(count) if count < entries.len() => entries.iter().all(|page| !page.is_broken),
+        Some(count) => count == entries.len(),
+        // Without the number, all kids that can be read are all pages. A wrong one says nothing.
+        None => !has_unknown && !pages_dict.contains_key(COUNT),
+    };
+    Some(is_count_known)
 }
 
 /// The rotation of the page.
@@ -198,9 +294,33 @@ pub struct Page<'a> {
     page_streams: OnceLock<Option<Box<[u8]>>>,
     resources: Resources<'a>,
     ctx: ReaderContext<'a>,
+    // Uturis: see `is_broken`.
+    is_broken: bool,
 }
 
 impl<'a> Page<'a> {
+    /// Uturis: a page that is in the page tree and can't be read.
+    fn broken(ctx: &PagesContext<'a>, reader_ctx: &ReaderContext<'a>) -> Self {
+        let media_box = ctx.media_box.unwrap_or(A4);
+
+        Self {
+            inner: Dict::empty(),
+            media_box,
+            crop_box: ctx.crop_box.unwrap_or(media_box),
+            rotation: Rotation::None,
+            page_streams: OnceLock::new(),
+            resources: Resources::new(ctx.resources.clone()),
+            ctx: reader_ctx.clone(),
+            is_broken: true,
+        }
+    }
+
+    /// Uturis: whether the document has a page here that can't be read. Its size is a guess, and it
+    /// has no content.
+    pub fn is_broken(&self) -> bool {
+        self.is_broken
+    }
+
     fn new(
         dict: &Dict<'a>,
         ctx: &PagesContext<'a>,
@@ -244,6 +364,7 @@ impl<'a> Page<'a> {
             page_streams: OnceLock::new(),
             resources,
             ctx: reader_ctx.clone(),
+            is_broken: false,
         })
     }
 

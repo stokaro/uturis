@@ -150,6 +150,11 @@ impl<'a> ArrayIter<'a> {
             ctx: ctx.clone(),
         }
     }
+
+    /// Uturis: whether the iterator has ended before the array, at an item that can't be read.
+    pub(crate) fn is_cut(&self) -> bool {
+        !self.reader.at_end()
+    }
 }
 
 impl<'a> Iterator for ArrayIter<'a> {

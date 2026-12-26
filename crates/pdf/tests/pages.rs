@@ -231,7 +231,212 @@ fn a_file_can_move_to_another_thread() {
     check::<Fonts>();
 }
 
-/// A cut file has the pages before the cut, and says that others can be missing.
+/// Whether a page has an error of its own, and which one.
+#[track_caller]
+fn assert_lost(pdf: &mut PdfFile, page: u32, is_cut: bool, name: &str) {
+    let size = pdf.page_size(page).unwrap_err();
+    let drawn = pdf.draw(&request(page), &Stop::new()).unwrap_err();
+    for error in [size, drawn] {
+        let is_right = match error {
+            Error::Damaged { .. } => !is_cut,
+            Error::EndMissing => is_cut,
+            _ => false,
+        };
+        assert!(is_right, "{name}, page {page}: {error:?}");
+    }
+}
+
+/// A document of pages in red, green and blue, where `list` is the node with the pages 3, 5 and 7.
+/// `second` takes the place of the green one.
+fn document(list: &str, second: Option<&str>) -> Arc<Vec<u8>> {
+    let page = |contents: u32| {
+        format!("<< /Type /Page /MediaBox [0 0 40 60] /Contents {contents} 0 R >>").into_bytes()
+    };
+    let drawing = |color: &str| stream("", format!("{color} rg 0 0 40 60 re f").as_bytes());
+    let second = second.map_or_else(|| page(6), |second| second.as_bytes().to_vec());
+    pdf_with_objects(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        list.as_bytes().to_vec(),
+        page(4),
+        drawing("1 0 0"),
+        second,
+        drawing("0 1 0"),
+        page(8),
+        drawing("0 0 1"),
+    ])
+}
+
+const BLUE: [u8; 3] = [0, 0, 255];
+
+#[track_caller]
+fn assert_color(pdf: &mut PdfFile, page: u32, color: [u8; 3], name: &str) {
+    let picture = pdf.draw(&request(page), &Stop::new());
+    let picture = picture.unwrap_or_else(|error| panic!("{name}, page {page}: {error:?}"));
+    assert_eq!(at(&picture, 40, 60), color, "{name}, page {page}");
+}
+
+#[test]
+fn a_page_that_cannot_be_read_keeps_its_place() {
+    let list = "<< /Type /Pages /Count 3 /Kids [3 0 R 5 0 R 7 0 R] >>";
+    let deep = format!(
+        "<< /Type /Page /A {}{} >>",
+        "[".repeat(3000),
+        "]".repeat(3000)
+    );
+    for (name, second) in [
+        (
+            "a wrong number",
+            "<< /Type /Page /MediaBox [0 0 1e30 1e30] >>",
+        ),
+        ("null", "null"),
+        ("an array", "[1 2 3]"),
+        (
+            "a dictionary without its end",
+            "<< /Type /Page /MediaBox [0 0 40 60]",
+        ),
+        ("arrays inside of each other", deep.as_str()),
+    ] {
+        let mut pdf = open(&document(list, Some(second)), &Fonts::none()).unwrap();
+        assert_eq!((pdf.pages(), pdf.pages_gap()), (3, None), "{name}");
+        assert_color(&mut pdf, 0, RED, name);
+        assert_lost(&mut pdf, 1, false, name);
+        assert_color(&mut pdf, 2, BLUE, name);
+    }
+
+    // The list names an object that is not there.
+    let list = "<< /Type /Pages /Count 3 /Kids [3 0 R 50 0 R 7 0 R] >>";
+    let mut pdf = open(&document(list, None), &Fonts::none()).unwrap();
+    assert_eq!((pdf.pages(), pdf.pages_gap()), (3, None));
+    assert_lost(&mut pdf, 1, false, "no object");
+    assert_color(&mut pdf, 2, BLUE, "no object");
+
+    // The only page of a file is there too.
+    let list = "<< /Type /Pages /Count 1 /Kids [5 0 R] >>";
+    let mut pdf = open(&document(list, Some("null")), &Fonts::none()).unwrap();
+    assert_eq!((pdf.pages(), pdf.pages_gap()), (1, None));
+    assert_lost(&mut pdf, 0, false, "one page");
+}
+
+/// The pages can be in nodes, and a node says how many it has.
+#[test]
+fn the_count_of_a_node_gives_lost_pages_their_places() {
+    // What each page is: a color, or nothing for one that is lost.
+    let (red, green, blue, lost) = (Some(RED), Some([0, 255, 0]), Some(BLUE), None);
+    let node = |entries: &str| format!("<< /Type /Pages {entries} >>");
+    for (list, gap, wanted) in [
+        // The second kid is a node that is not there.
+        (
+            node("/Count 5 /Kids [3 0 R 50 0 R 7 0 R]"),
+            None,
+            vec![red, lost, lost, lost, blue],
+        ),
+        // It is there and has no list, or an empty one.
+        (
+            node("/Count 4 /Kids [3 0 R << /Type /Pages /Count 2 >> 7 0 R]"),
+            None,
+            vec![red, lost, lost, blue],
+        ),
+        (
+            node("/Count 4 /Kids [3 0 R << /Type /Pages /Count 2 /Kids [] >> 7 0 R]"),
+            None,
+            vec![red, lost, lost, blue],
+        ),
+        // The lost page is one of an inner node.
+        (
+            node("/Count 4 /Kids [3 0 R << /Type /Pages /Count 2 /Kids [50 0 R 5 0 R] >> 7 0 R]"),
+            None,
+            vec![red, lost, green, blue],
+        ),
+        // The list does not count the kid that is nothing.
+        (
+            node("/Count 2 /Kids [3 0 R null 7 0 R]"),
+            None,
+            vec![red, blue],
+        ),
+        // A page can be there twice.
+        (
+            node("/Count 3 /Kids [3 0 R 3 0 R 7 0 R]"),
+            None,
+            vec![red, red, blue],
+        ),
+        // The number is too small or missing, and all pages are there.
+        (
+            node("/Count 1 /Kids [3 0 R 5 0 R 7 0 R]"),
+            None,
+            vec![red, green, blue],
+        ),
+        (
+            node("/Kids [3 0 R 5 0 R 7 0 R]"),
+            None,
+            vec![red, green, blue],
+        ),
+        // Nobody knows which one of the two is a node with three pages.
+        (
+            node("/Count 6 /Kids [3 0 R 50 0 R 7 0 R 51 0 R]"),
+            Some(Gap::Damaged),
+            vec![red, lost, blue, lost],
+        ),
+        // Or how many pages there are, and where the others belong.
+        (
+            node("/Count 9 /Kids [3 0 R 5 0 R 7 0 R]"),
+            Some(Gap::Damaged),
+            vec![red, green, blue],
+        ),
+        (
+            node("/Kids [3 0 R 50 0 R 7 0 R]"),
+            Some(Gap::Damaged),
+            vec![red, lost, blue],
+        ),
+        (
+            node("/Count -3 /Kids [3 0 R 5 0 R]"),
+            Some(Gap::Damaged),
+            vec![red, green],
+        ),
+        // A node that leads back to itself.
+        (
+            node("/Count 3 /Kids [3 0 R 2 0 R 7 0 R]"),
+            Some(Gap::Damaged),
+            vec![red, blue],
+        ),
+    ] {
+        let mut pdf = open(&document(&list, None), &Fonts::none()).unwrap();
+        assert_eq!(
+            (pdf.pages(), pdf.pages_gap()),
+            (wanted.len() as u32, gap),
+            "{list}"
+        );
+        for (page, color) in (0..).zip(wanted) {
+            match color {
+                Some(color) => assert_color(&mut pdf, page, color, &list),
+                None => assert_lost(&mut pdf, page, false, &list),
+            }
+        }
+    }
+}
+
+/// A page without contents is empty. One whose contents are lost is not.
+#[test]
+fn a_page_whose_contents_are_lost_is_an_error() {
+    let page = |contents: &str| {
+        let list = "<< /Type /Pages /Count 1 /Kids [5 0 R] >>";
+        let page = format!("<< /Type /Page /MediaBox [0 0 40 60] {contents} >>");
+        let mut pdf = open(&document(list, Some(&page)), &Fonts::none()).unwrap();
+        assert!(pdf.page_size(0).is_ok());
+        pdf.draw(&request(0), &Stop::new())
+    };
+    for contents in ["", "/Contents null", "/Contents []"] {
+        assert!(is_blank(&page(contents).unwrap()), "{contents}");
+    }
+    for contents in ["/Contents 50 0 R", "/Contents 3 0 R", "/Contents (text)"] {
+        let error = page(contents).unwrap_err();
+        assert!(
+            matches!(error, Error::Damaged { .. }),
+            "{contents}: {error:?}"
+        );
+    }
+}
+
+/// A cut file has all pages that its list names, and those behind the cut are lost.
 #[test]
 fn a_cut_or_damaged_file_says_that_pages_can_be_missing() {
     let whole = four_page_pdf();
@@ -244,11 +449,21 @@ fn a_cut_or_damaged_file_says_that_pages_can_be_missing() {
     };
     let cut = Arc::new(whole[..page(2)].to_vec());
     let mut pdf = open(&cut, &Fonts::none()).unwrap();
-    assert_eq!((pdf.pages(), pdf.pages_gap()), (2, Some(Gap::EndMissing)));
-    let picture = pdf.draw(&request(1), &Stop::new()).unwrap();
-    assert_eq!(at(&picture, 40, 60), [0, 255, 0]);
+    assert_eq!((pdf.pages(), pdf.pages_gap()), (4, Some(Gap::EndMissing)));
+    assert_color(&mut pdf, 1, [0, 255, 0], "cut");
+    for page in 2..4 {
+        assert_lost(&mut pdf, page, true, "cut");
+    }
 
-    // The place of the list of objects is wrong.
+    // The list of the pages is not there. The crate finds them by a search.
+    let mut unlisted = whole.to_vec();
+    let mark = b"/Type /Pages";
+    let place = unlisted.windows(mark.len()).position(|part| part == mark);
+    unlisted[place.unwrap() - 3] = b'(';
+    let pdf = open(&Arc::new(unlisted), &Fonts::none()).unwrap();
+    assert_eq!((pdf.pages(), pdf.pages_gap()), (4, Some(Gap::Damaged)));
+
+    // The place of the list of objects is wrong. All pages are found, as many as there should be.
     let mut moved = whole.to_vec();
     let mark = b"startxref\n";
     let place = moved
@@ -257,7 +472,7 @@ fn a_cut_or_damaged_file_says_that_pages_can_be_missing() {
         .unwrap();
     moved[place + mark.len()] = b'9';
     let pdf = open(&Arc::new(moved), &Fonts::none()).unwrap();
-    assert_eq!((pdf.pages(), pdf.pages_gap()), (4, Some(Gap::Damaged)));
+    assert_eq!((pdf.pages(), pdf.pages_gap()), (4, None));
 }
 
 #[test]
@@ -402,15 +617,16 @@ fn the_work_ends_after_a_stop_and_at_its_deadline() {
         assert!(!stop.flag().load(std::sync::atomic::Ordering::Relaxed));
     };
 
-    // Each level of the page tree has the next one twice.
+    // Each level of the page tree has the next one twice. The last one is empty.
     let mut tree = vec![
         "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
-        "<< /Type /Pages /Count 9 /Kids 3 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids 3 0 R >>".to_owned(),
     ];
     for next in 4..60 {
         let node = format!("<< /Type /Pages /Kids {next} 0 R >>");
         tree.push(format!("[{node} {node}]"));
     }
+    tree.push("[]".to_owned());
     stopped(pdf_with_objects(&tree));
 
     // The end of the image could be at each of these places.
@@ -480,12 +696,90 @@ fn annotations_are_not_drawn_and_are_named() {
     let count = |count| vec![NotShown::Annotations { count }];
     assert_eq!(page(stamp), count(1));
     assert_eq!(page(&format!("{stamp} {stamp}")), count(2));
-    // These are not seen in a viewer either: a hidden stamp, one that is only for paper, a link, and
-    // the window of a note.
+    // Nobody sees a hidden stamp, one that is only for paper, one without a size, a closed window of a
+    // note, or a picture that draws nothing.
     let hidden = stamp.replace("/F 4", "/F 2") + &stamp.replace("/F 4", "/F 32");
-    let link = "<< /Type /Annot /Subtype /Link /Rect [0 0 40 60] >>";
+    let point = stamp.replace("[0 0 40 60]", "[9 9 9 9]");
     let window = stamp.replace("/Stamp", "/Popup");
-    assert_eq!(page(&format!("{hidden} {link} {window}")), []);
+    assert_eq!(page(&format!("{hidden} {point} {window}")), []);
+}
+
+/// Other programs draw many annotations by themselves if the file has no picture of them.
+#[test]
+fn annotations_without_a_picture_count_if_a_person_would_see_them() {
+    let missing = |entries: &str| {
+        let page = format!(
+            "<< /Type /Page /MediaBox [0 0 40 60] \
+             /Annots [<< /Type /Annot /Rect [0 0 40 60] {entries} >>] >>"
+        );
+        let field = "<< /FT /Tx /V (value) /Kids [] >>";
+        let form = |contents: &str| {
+            let resources = "/Resources << /XObject << /Empty 5 0 R /Full 6 0 R /Own 7 0 R >> >>";
+            stream(
+                &format!("/Type /XObject /Subtype /Form /BBox [0 0 9 9] {resources}"),
+                contents.as_bytes(),
+            )
+        };
+        let pdf = pdf_with_objects(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>".to_vec(),
+            page.into_bytes(),
+            field.into(),
+            form("/Tx BMC q BT /F 9 Tf (  ) Tj ET Q EMC"),
+            form("/Tx BMC BT /F 9 Tf [(a) 5 (b)] TJ ET EMC"),
+            form("/Empty Do /Own Do"),
+            form("/Empty Do /Own Do /Full Do"),
+        ]);
+        let picture = draw(&pdf).unwrap();
+        assert!(is_blank(&picture), "{entries}");
+        match picture.not_shown[..] {
+            [] => false,
+            [NotShown::Annotations { count: 1 }] => true,
+            ref other => panic!("{entries}: {other:?}"),
+        }
+    };
+    for entries in [
+        "/Subtype /Highlight /QuadPoints [0 9 9 9 0 0 9 0]",
+        "/Subtype /FreeText /Contents (text) /DA (/F 9 Tf)",
+        "/Subtype /Line /L [0 0 9 9]",
+        "/Subtype /Text /Contents (a note)",
+        "/Subtype /Link",
+        "/Subtype /Link /Border [0 0 1] /C [1 0 0]",
+        "/Subtype /Link /BS << /W 2 >> /Border [0 0 0]",
+        "/Subtype /Widget /FT /Tx /V (value)",
+        "/Subtype /Widget /Parent 4 0 R",
+        "/Subtype /Widget /FT /Ch /V [(one) (two)]",
+        "/Subtype /Widget /FT /Btn /AS /On",
+        "/Subtype /Widget /FT /Btn /MK << /CA (Send) >>",
+        "/Subtype /Widget /FT /Tx /MK << /BC [0] >>",
+        // These have a picture with something in it.
+        "/Subtype /Widget /FT /Tx /AP << /N 6 0 R >>",
+        "/Subtype /Widget /FT /Btn /AS /On /AP << /N << /On 6 0 R /Off 5 0 R >> >>",
+        "/Subtype /Widget /FT /Tx /AP << /N 8 0 R >>",
+    ] {
+        assert!(missing(entries), "{entries}");
+    }
+    for entries in [
+        "/Subtype /Highlight /F 2",
+        "/Subtype /Popup /Open false",
+        "/Subtype /Link /Border [0 0 0]",
+        "/Subtype /Link /BS << /W 0 >>",
+        "/Subtype /Link /C []",
+        "/Subtype /Screen",
+        "/Subtype /Widget /FT /Tx",
+        "/Subtype /Widget /FT /Tx /V ()",
+        "/Subtype /Widget /FT /Btn /AS /Off",
+        "/Subtype /Widget /FT /Btn /V /Off",
+        "/Subtype /Widget /FT /Sig /V << /Type /Sig >>",
+        "/Subtype /Widget /FT /Tx /MK << /R 90 /BC [] >>",
+        // These have a picture, and it is empty.
+        "/Subtype /Widget /FT /Tx /AP << /N 5 0 R >>",
+        "/Subtype /Widget /FT /Btn /AS /Off /AP << /N << /On 6 0 R /Off 5 0 R >> >>",
+        "/Subtype /Widget /FT /Btn /AS /Off /AP << /N << /On 6 0 R >> >>",
+        "/Subtype /Widget /FT /Tx /AP << /N 7 0 R >>",
+    ] {
+        assert!(!missing(entries), "{entries}");
+    }
 }
 
 #[test]

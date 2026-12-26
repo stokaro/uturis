@@ -124,6 +124,7 @@
 #[cfg(panic = "abort")]
 compile_error!("uturis-pdf ends its work by unwinding, so a program cannot set panic = \"abort\"");
 
+mod annotations;
 mod draw;
 mod file;
 mod fonts;

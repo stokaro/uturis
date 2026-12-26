@@ -35,8 +35,8 @@ pub enum NotShown {
         /// How many. One that the page chooses twice counts twice.
         count: u32,
     },
-    /// Notes, stamps, form fields and other things that are on a page and not a part of its
-    /// contents.
+    /// Notes, stamps, form fields with a value, links with a frame, and other things that are on a page
+    /// and not a part of its contents. Those that nobody would see anyway do not count.
     Annotations { count: u32 },
 }
 

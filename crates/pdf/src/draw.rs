@@ -7,9 +7,8 @@ use hayro::hayro_interpret::util::TransformExt as _;
 use hayro::hayro_interpret::{
     FontResolverFn, InterpreterSettings, InterpreterWarning, RenderContent,
 };
-use hayro::hayro_syntax::Pdf;
-use hayro::hayro_syntax::object::dict::keys::{ANNOTS, AP, F, SUBTYPE, USER_UNIT};
-use hayro::hayro_syntax::object::{Array, Dict, Name};
+use hayro::hayro_syntax::object::Object;
+use hayro::hayro_syntax::object::dict::keys::{CONTENTS, USER_UNIT};
 use hayro::hayro_syntax::page::Page;
 use hayro::kurbo::Affine;
 use hayro::vello_cpu::color::palette::css::WHITE;
@@ -18,19 +17,11 @@ use hayro::{RenderCache, RenderSettings};
 use uturis_base::{Error, LimitKind, Limits, NotShown, Picture, Pixels, Result};
 
 use crate::meter::measure;
-use crate::{PageSize, Request};
+use crate::{PageSize, Request, annotations};
 
 const MAX_USER_UNIT: f32 = 75_000.0;
 /// The renderer counts the pixels of a side with 16 bits.
 const MAX_SIDE: u32 = u16::MAX as u32;
-
-pub(crate) fn page(pdf: &Pdf, index: u32) -> Result<&Page<'_>> {
-    let pages = pdf.pages();
-    pages.get(index as usize).ok_or_else(|| Error::NoSuchPage {
-        index,
-        count: pages.len() as u32,
-    })
-}
 
 pub(crate) fn page_size(page: &Page<'_>) -> Result<PageSize> {
     let (width, height) = page.render_dimensions();
@@ -47,6 +38,15 @@ fn user_unit(page: &Page<'_>) -> f32 {
         .get::<f32>(USER_UNIT)
         .filter(|unit| (1.0..=MAX_USER_UNIT).contains(unit))
         .unwrap_or(1.0)
+}
+
+/// Whether the page names contents that are not there or cannot be read. A page can be empty, and
+/// then it names none.
+pub(crate) fn has_lost_contents(page: &Page<'_>) -> bool {
+    let contents = page.raw();
+    page.page_stream().is_none()
+        && contents.contains_key(CONTENTS)
+        && !matches!(contents.get::<Object<'_>>(CONTENTS), Some(Object::Null(_)))
 }
 
 /// The size of the result.
@@ -154,7 +154,9 @@ pub(crate) fn draw(page: &Page<'_>, plan: &Plan, fonts: &FontResolverFn) -> Pict
     note(failed.fonts.load(Ordering::Relaxed), |count| {
         NotShown::Fonts { count }
     });
-    note(annotations(page), |count| NotShown::Annotations { count });
+    note(annotations::missing(page), |count| NotShown::Annotations {
+        count,
+    });
 
     let pixels = Pixels::Rgb(opaque(pixmap.data_as_u8_slice()));
     Picture::new(width.into(), height.into(), pixels).with_not_shown(not_shown)
@@ -192,20 +194,4 @@ impl Failed {
         self.images.store(0, Ordering::Relaxed);
         self.fonts.store(0, Ordering::Relaxed);
     }
-}
-
-/// How many annotations a viewer would draw. A link has no look of its own.
-fn annotations(page: &Page<'_>) -> u32 {
-    const HIDDEN: u32 = 1 << 1;
-    const NO_VIEW: u32 = 1 << 5;
-
-    let Some(annotations) = page.raw().get::<Array<'_>>(ANNOTS) else {
-        return 0;
-    };
-    let visible = annotations.filter_iter::<Dict<'_>>().filter(|annotation| {
-        let flags = annotation.get::<u32>(F).unwrap_or(0);
-        let is_popup = annotation.get::<Name<'_>>(SUBTYPE).as_deref() == Some(b"Popup".as_slice());
-        flags & (HIDDEN | NO_VIEW) == 0 && !is_popup && annotation.contains_key(AP)
-    });
-    visible.count() as u32
 }
