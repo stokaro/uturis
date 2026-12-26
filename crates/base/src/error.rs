@@ -8,7 +8,27 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// Why there is no result.
 ///
 /// The texts are for logs. A program writes its own for its users, in their language, so it matches
-/// the kinds.
+/// the kinds. It can also show `what` to its users: this is short English, and never has text from
+/// the file, such as names or paths.
+///
+/// # Files at fault, and sources at fault
+///
+/// A source, a file that ends too early and a decoder can all give an `io::Error`. They are not the
+/// same for a user, so each has its kind:
+///
+/// - [`Error::EndMissing`]: the data ends too early.
+/// - [`Error::Damaged`]: a decoder found a mistake in the data.
+/// - [`Error::Read`]: the source failed, such as a disk or an archive. The file can be good.
+///
+/// [`Source`](crate::Source) tells them apart. There is no `From<io::Error>`, because a `?` cannot:
+///
+/// ```compile_fail,E0277
+/// fn read(mut file: impl std::io::Read) -> uturis_base::Result<u8> {
+///     let mut byte = [0];
+///     file.read_exact(&mut byte)?;
+///     Ok(byte[0])
+/// }
+/// ```
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum Error {
@@ -37,17 +57,18 @@ pub enum Error {
     /// The caller stopped the work with [`Stop`](crate::Stop).
     Stopped,
     /// The source gave this error for a read or a seek. It is the same value, so a program gets
-    /// back an error of its own that it put inside.
+    /// back an error of its own that it put inside. The text of this kind does not repeat it,
+    /// because [`source`](std::error::Error::source) gives it.
     Read(io::Error),
 }
 
 impl Error {
-    /// [`Error::NotSupported`] with a text for logs.
+    /// [`Error::NotSupported`] with a few words in English.
     pub fn not_supported(what: impl Into<Cow<'static, str>>) -> Self {
         Self::NotSupported { what: what.into() }
     }
 
-    /// [`Error::Damaged`] with a text for logs.
+    /// [`Error::Damaged`] with a few words in English.
     pub fn damaged(what: impl Into<Cow<'static, str>>) -> Self {
         Self::Damaged { what: what.into() }
     }
@@ -83,7 +104,7 @@ impl fmt::Display for Error {
             ),
             Self::OutOfTime => formatter.write_str("the time is over"),
             Self::Stopped => formatter.write_str("the caller stopped the work"),
-            Self::Read(error) => write!(formatter, "the file could not be read: {error}"),
+            Self::Read(_) => formatter.write_str("the file could not be read"),
         }
     }
 }

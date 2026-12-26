@@ -12,6 +12,9 @@ const MIB: u64 = 1024 * 1024;
 /// limits.pixels = 100_000_000;
 /// ```
 ///
+/// The maximum of a number means that there is no limit. [`Limits::none`] begins with that. A
+/// reader never multiplies a limit without a check for overflow.
+///
 /// The time is not here. [`Stop`](crate::Stop) has it, because it begins to run with the work.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -21,11 +24,11 @@ pub struct Limits {
     /// A program that reads a file in parts, and does not keep it in memory, can set a larger
     /// number.
     pub input_bytes: u64,
-    /// The most pixels of a picture that is decoded whole, and of a result. The default is 24
-    /// megapixels (24 × 1024 × 1024).
+    /// The most pixels of a picture that is decoded whole. The default is 24 megapixels (24 × 1024
+    /// × 1024).
     ///
     /// A picture with more pixels can still give a smaller result if its format can be reduced
-    /// while it is decoded.
+    /// while it is decoded. The result then has no more pixels than this either.
     pub pixels: u64,
     /// The most bytes of decoded pixels that a reader holds at one time: a whole picture, or one
     /// row, strip or tile of a larger one. The default is 96 MiB.
@@ -33,7 +36,38 @@ pub struct Limits {
     /// A reader needs some memory beside them. The documentation of each crate says how much.
     pub decoder_bytes: u64,
     /// The longest side of a result, in pixels. The default is 16,384.
+    ///
+    /// The sides of the picture in the file can be longer, if the result is smaller.
     pub longest_side: u32,
+    /// The most frames or pages of a file. The default is 10,000.
+    ///
+    /// A file with more of them gives [`Error::Limit`](crate::Error::Limit), and not its first
+    /// pages.
+    pub frames: u32,
+}
+
+impl Limits {
+    /// Every limit at its maximum, also those that come later. It is for a program that sets only
+    /// some limits, and wants no others.
+    ///
+    /// Without limits, a small file can fill the memory.
+    ///
+    /// ```
+    /// use uturis_base::Limits;
+    ///
+    /// let mut limits = Limits::none();
+    /// limits.decoder_bytes = 4 << 30;
+    /// ```
+    #[must_use]
+    pub fn none() -> Self {
+        Self {
+            input_bytes: u64::MAX,
+            pixels: u64::MAX,
+            decoder_bytes: u64::MAX,
+            longest_side: u32::MAX,
+            frames: u32::MAX,
+        }
+    }
 }
 
 impl Default for Limits {
@@ -43,6 +77,7 @@ impl Default for Limits {
             pixels: 24 * MIB,
             decoder_bytes: 96 * MIB,
             longest_side: 16_384,
+            frames: 10_000,
         }
     }
 }
@@ -59,7 +94,7 @@ pub enum LimitKind {
     DecoderBytes,
     /// [`Limits::longest_side`]
     LongestSide,
-    /// Frames or pages of one file. This number is fixed in the crate that reads the file.
+    /// [`Limits::frames`]
     Frames,
 }
 

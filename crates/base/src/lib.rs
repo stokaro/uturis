@@ -4,6 +4,8 @@
 //! - [`Limits`] says how much a file may need.
 //! - [`Error`] says why there is no result, in kinds that a program can match.
 //! - [`NotShown`] says what a result does not show.
+//! - [`Source`] stands between a file and a decoder of another library, and keeps the errors of the
+//!   file apart from those of the decoder.
 //!
 //! # A program with `panic = "abort"`
 //!
@@ -17,9 +19,11 @@
 mod error;
 mod limits;
 mod not_shown;
+mod source;
 mod stop;
 
 pub use error::{Error, Result};
 pub use limits::{LimitKind, Limits};
-pub use not_shown::{Gap, NotShown};
+pub use not_shown::{Gap, Instead, NotShown};
+pub use source::Source;
 pub use stop::{Stop, StopReason};
