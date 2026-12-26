@@ -5,28 +5,32 @@ use tiff::decoder::ifd::Value;
 use tiff::decoder::{ChunkType, Decoder, DecodingResult, Limits as TiffLimits};
 use tiff::tags::{PlanarConfiguration, Tag};
 use tiff::{ColorType, TiffError};
-use uturis_base::{Error, Gap, Instead, LimitKind, Limits, NotShown, Result, Source};
+use uturis_base::{Error, Instead, LimitKind, Limits, Result, Source, Stop};
 
 use crate::info::{Channels, Direction, Info, Profile, Resolution};
-use crate::pixels::{Decoded, check_result, depth, gap, limit};
-use crate::reduce::{Canvas, rgba};
-use crate::{Format, Size};
+use crate::pixels::{
+    Decoded, Note, allow_gap, check_result, check_whole, data_error, depth, limit,
+};
+use crate::reduce::{Canvas, gray_alpha, same};
+use crate::{Format, Size, whole};
 
-/// The places of the pages in a file, and why the list ends early.
+/// The places of the pages in a file.
 pub(crate) struct Pages {
     pub places: Vec<u64>,
-    pub gap: Option<Gap>,
+    /// Whether the list ends early.
+    pub has_gap: bool,
 }
 
 /// Follows the list of pages without a look at what is in them.
 pub(crate) fn pages(source: &mut Source<'_>, limits: &Limits) -> Result<Pages> {
     let mut places = Vec::new();
     let result = follow(source, limits, &mut places);
-    let gap = match source.settle(result) {
-        Ok(()) => None,
-        Err(error) => Some(gap(error, !places.is_empty())?),
-    };
-    Ok(Pages { places, gap })
+    let mut has_gap = false;
+    if let Err(error) = source.settle(result) {
+        allow_gap(error, !places.is_empty())?;
+        has_gap = true;
+    }
+    Ok(Pages { places, has_gap })
 }
 
 fn follow(source: &mut Source<'_>, limits: &Limits, places: &mut Vec<u64>) -> Result<()> {
@@ -215,6 +219,7 @@ fn read_info(source: &mut Source<'_>, frames: u32, limits: &Limits) -> Result<In
             .and_then(|icc| icc.into_u8_vec().ok())
             .filter(|icc| !icc.is_empty())
             .map(Profile::Icc),
+        jpeg: None,
     })
 }
 
@@ -238,13 +243,9 @@ fn tiff_limits(limits: &Limits) -> TiffLimits {
     own
 }
 
-/// Refuses a TIFF with a row of a strip or tile over the limit. The decoder may allocate one such
-/// row from the declared width alone, which a file of a few bytes can put near 2^32 pixels.
-pub(crate) fn check(source: &mut Source<'_>, limits: &Limits) -> Result<()> {
-    let checked = open(source.restart(), limits).map(drop);
-    source.settle(checked)
-}
-
+/// Opens a page, and refuses it if a row of a strip or tile is over the limit. The decoder may
+/// allocate one such row from the declared width alone, which a file of a few bytes can put near
+/// 2^32 pixels.
 fn open<R: Read + Seek>(input: R, limits: &Limits) -> Result<Decoder<R>> {
     let problem = |error| tiff_error(error, limits);
     let mut decoder = Decoder::new(input)
@@ -263,9 +264,103 @@ fn open<R: Read + Seek>(input: R, limits: &Limits) -> Result<Decoder<R>> {
     Ok(decoder)
 }
 
-/// Reads one page by its strips or tiles, for a picture that is too large for the memory or that
-/// has a gap.
-pub(crate) fn parts(
+/// How the pixels of a page are stored, if it can be read by its strips or tiles.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Form {
+    BlackAndWhite,
+    Gray,
+    GrayAlpha,
+    Rgb,
+    Rgba,
+    Cmyk,
+}
+
+struct Page {
+    size: [u32; 2],
+    /// `None` for a page that only the crate `image` can read, if at all.
+    form: Option<Form>,
+    bits: u8,
+}
+
+fn page(decoder: &mut Decoder<impl Read + Seek>, limits: &Limits) -> Result<Page> {
+    let problem = |error| tiff_error(error, limits);
+    let (width, height) = decoder.dimensions().map_err(problem)?;
+    let color = decoder.colortype().map_err(problem)?;
+    let form = match color {
+        // A scan in black and white packs eight pixels in a byte.
+        ColorType::Gray(1) => Some(Form::BlackAndWhite),
+        ColorType::Gray(8 | 16) => Some(Form::Gray),
+        ColorType::GrayA(8 | 16) => Some(Form::GrayAlpha),
+        ColorType::RGB(8 | 16) => Some(Form::Rgb),
+        ColorType::RGBA(8 | 16) => Some(Form::Rgba),
+        ColorType::CMYK(8 | 16) => Some(Form::Cmyk),
+        _ => None,
+    };
+    let planar = decoder
+        .find_tag_unsigned::<u16>(Tag::PlanarConfiguration)
+        .map_err(problem)?;
+    // Each plane would be a pass of its own over the image.
+    let is_planar = planar == Some(PlanarConfiguration::Planar.to_u16()) && color.num_samples() > 1;
+    Ok(Page {
+        size: [width, height],
+        form: form.filter(|_| !is_planar),
+        bits: color.bit_depth(),
+    })
+}
+
+/// Decodes one page. Its strips and tiles go into the result one after the other, so the file and
+/// the result are never in memory together.
+pub(crate) fn decode(
+    source: &mut Source<'_>,
+    size: Size,
+    limits: &Limits,
+    may_have_gaps: bool,
+) -> Result<Decoded> {
+    let page = open(source.restart(), limits).and_then(|mut decoder| page(&mut decoder, limits));
+    let page = source.settle(page)?;
+    check_result(page.size, size, limits)?;
+    let is_deep = page.bits > 8;
+    if let Some(form) = page.form
+        && !is_deep
+    {
+        let [width, height] = page.size.map(u64::from);
+        let bytes = width * height * form.channels();
+        // Two steps are better than one if there is enough memory: the average of a small result is
+        // the same as that of the other formats.
+        let side = match check_whole(page.size, bytes, limits) {
+            Ok(()) => Size::Full,
+            Err(_) => size,
+        };
+        return parts(source, side, limits, may_have_gaps);
+    }
+    // `image` rounds 16 bits to the nearest value, and not down.
+    match whole::decode(source, Format::Tiff, size, limits) {
+        Err(Error::Limit { .. }) if page.form.is_some() => {}
+        Err(Error::EndMissing | Error::Damaged { .. }) if page.form.is_some() && may_have_gaps => {}
+        Err(error @ Error::Limit { .. }) if !matches!(size, Size::Full) => {
+            return Err(match page.form {
+                None => not_in_parts(),
+                Some(_) => error,
+            });
+        }
+        decoded => return decoded,
+    }
+    parts(source, size, limits, may_have_gaps)
+}
+
+impl Form {
+    /// The bytes of a pixel in the result.
+    fn channels(self) -> u64 {
+        match self {
+            Self::BlackAndWhite | Self::Gray => 1,
+            Self::Rgb | Self::Cmyk => 3,
+            Self::GrayAlpha | Self::Rgba => 4,
+        }
+    }
+}
+
+/// Reads one page by its strips or tiles.
+fn parts(
     source: &mut Source<'_>,
     size: Size,
     limits: &Limits,
@@ -282,93 +377,123 @@ fn read_parts(
     may_have_gaps: bool,
 ) -> Result<Decoded> {
     let stop = source.stop();
-    let problem = |error| tiff_error(error, limits);
     let mut decoder = open(source.restart(), limits)?;
-    let (width, height) = decoder.dimensions().map_err(problem)?;
-    check_result([width, height], size, limits)?;
-    let color = decoder.colortype().map_err(problem)?;
-    let direction = direction(&mut decoder).map_err(problem)?;
-    // A scan in black and white packs eight pixels in a byte.
-    let packed = color == ColorType::Gray(1);
-    let (channels, cmyk) = match color {
-        ColorType::Gray(1 | 8 | 16) => (1, false),
-        ColorType::GrayA(_) => (2, false),
-        ColorType::RGB(_) => (3, false),
-        ColorType::RGBA(_) => (4, false),
-        ColorType::CMYK(_) => (4, true),
-        _ => return Err(not_in_parts()),
-    };
-    let planar = decoder
-        .find_tag_unsigned::<u16>(Tag::PlanarConfiguration)
-        .map_err(problem)?;
-    // Each plane would be a pass of its own over the image.
-    if planar == Some(PlanarConfiguration::Planar.to_u16()) && channels > 1 {
-        return Err(not_in_parts());
-    }
-    let count = match decoder.get_chunk_type() {
-        ChunkType::Strip => decoder.strip_count(),
-        ChunkType::Tile => decoder.tile_count(),
-    }
-    .map_err(problem)?;
-    let (part_width, part_height) = decoder.chunk_dimensions();
-    if part_width == 0 || part_height == 0 {
-        return Err(Error::damaged("a strip or tile has no pixels"));
-    }
-    let across = width.div_ceil(part_width);
-    let mut canvas = Canvas::new([width, height], size.side(), limits, stop)?;
+    let Page {
+        size: whole,
+        form,
+        bits: depth_of_file,
+    } = page(&mut decoder, limits)?;
+    let direction = direction(&mut decoder).map_err(|error| tiff_error(error, limits))?;
+    let form = form.ok_or_else(not_in_parts)?;
     let mut lost = Lost::default();
-    for index in 0..count {
-        stop.check()?;
-        let (x, y) = (
-            index % across * part_width,
-            u64::from(index / across) * u64::from(part_height),
-        );
-        let Some(y) = u32::try_from(y).ok().filter(|&y| y < height) else {
-            return Err(Error::damaged(
-                "the TIFF has more strips or tiles than rows",
-            ));
-        };
-        let (columns, _) = decoder.chunk_data_dimensions(index);
-        let part = decoder.read_chunk(index).map_err(problem);
-        let part = match decoder.inner().settle(part) {
-            Ok(part) => part,
-            Err(error) => {
-                lost.add(gap(error, may_have_gaps)?, y, part_height.min(height - y));
-                continue;
-            }
-        };
-        let samples = match part {
-            DecodingResult::U8(samples) => samples,
-            // The high byte, as the PNG reader takes.
-            DecodingResult::U16(samples) => {
-                samples.iter().map(|sample| (sample >> 8) as u8).collect()
-            }
-            _ => return Err(not_in_parts()),
-        };
-        lost.has_any = true;
-        let row_bytes = if packed {
-            columns.div_ceil(8) as usize
-        } else {
-            columns as usize * channels
-        };
-        for (y, row) in (y..height).zip(samples.chunks_exact(row_bytes.max(1))) {
-            stop.check()?;
-            if packed {
-                canvas.add([x, y], 1, bits(row).take(columns as usize));
-            } else if cmyk {
-                canvas.add([x, y], 1, row.as_chunks().0.iter().map(cmyk_as_rgba));
-            } else {
-                canvas.add([x, y], 1, rgba(row, channels));
+    // The readers of a row differ only in the form of its pixels.
+    macro_rules! draw {
+        ($channels:literal, $pixels:expr) => {{
+            let mut canvas = Canvas::<$channels>::new(whole, size.side(), limits, stop)?;
+            let part = Part {
+                form,
+                limits,
+                may_have_gaps,
+                stop,
+            };
+            part.each_row(&mut decoder, whole, &mut lost, |at, columns, row| {
+                canvas.add(at, 1, $pixels(row).take(columns as usize));
+            })?;
+            canvas.finish()?
+        }};
+    }
+    let image = match form {
+        Form::BlackAndWhite => draw!(1, bits),
+        Form::Gray => draw!(1, same::<1>),
+        Form::GrayAlpha => draw!(4, gray_alpha),
+        Form::Rgb => draw!(3, same::<3>),
+        Form::Rgba => draw!(4, same::<4>),
+        Form::Cmyk => draw!(3, cmyk),
+    };
+    let mut notes = depth(depth_of_file);
+    notes.extend(lost.note(match form.channels() {
+        4 => Instead::Transparent,
+        _ => Instead::White,
+    })?);
+    Ok(Decoded {
+        image,
+        direction,
+        notes,
+    })
+}
+
+/// How the strips or tiles of a page are read.
+struct Part<'a> {
+    form: Form,
+    limits: &'a Limits,
+    may_have_gaps: bool,
+    stop: &'a Stop,
+}
+
+impl Part<'_> {
+    /// Gives each row of each strip or tile with its place and the number of its pixels.
+    fn each_row(
+        &self,
+        decoder: &mut Decoder<&mut Source<'_>>,
+        [width, height]: [u32; 2],
+        lost: &mut Lost,
+        mut draw: impl FnMut([u32; 2], u32, &[u8]),
+    ) -> Result<()> {
+        let problem = |error| tiff_error(error, self.limits);
+        let count = match decoder.get_chunk_type() {
+            ChunkType::Strip => decoder.strip_count(),
+            ChunkType::Tile => decoder.tile_count(),
+        }
+        .map_err(problem)?;
+        let (part_width, part_height) = decoder.chunk_dimensions();
+        if part_width == 0 || part_height == 0 {
+            return Err(Error::damaged("a strip or tile has no pixels"));
+        }
+        let across = width.div_ceil(part_width);
+        for index in 0..count {
+            self.stop.check()?;
+            let (x, y) = (
+                index % across * part_width,
+                u64::from(index / across) * u64::from(part_height),
+            );
+            let Some(y) = u32::try_from(y).ok().filter(|&y| y < height) else {
+                return Err(Error::damaged(
+                    "the TIFF has more strips or tiles than rows",
+                ));
+            };
+            let (columns, _) = decoder.chunk_data_dimensions(index);
+            let part = decoder.read_chunk(index).map_err(problem);
+            let part = match decoder.inner().settle(part) {
+                Ok(part) => part,
+                Err(error) => {
+                    allow_gap(error, self.may_have_gaps)?;
+                    lost.add(y, part_height.min(height - y));
+                    continue;
+                }
+            };
+            let samples = match part {
+                DecodingResult::U8(samples) => samples,
+                // The high byte, as the PNG reader takes.
+                DecodingResult::U16(samples) => {
+                    samples.iter().map(|sample| (sample >> 8) as u8).collect()
+                }
+                _ => return Err(not_in_parts()),
+            };
+            lost.has_any = true;
+            let row_bytes = match self.form {
+                Form::BlackAndWhite => columns.div_ceil(8) as usize,
+                Form::Gray => columns as usize,
+                Form::GrayAlpha => columns as usize * 2,
+                Form::Rgb => columns as usize * 3,
+                Form::Rgba | Form::Cmyk => columns as usize * 4,
+            };
+            for (y, row) in (y..height).zip(samples.chunks_exact(row_bytes.max(1))) {
+                self.stop.check()?;
+                draw([x, y], columns, row);
             }
         }
+        Ok(())
     }
-    let mut not_shown = depth(color.bit_depth());
-    not_shown.extend(lost.note()?);
-    Ok(Decoded {
-        image: canvas.finish()?,
-        direction,
-        not_shown,
-    })
 }
 
 /// The rows of strips and tiles that could not be read.
@@ -377,50 +502,47 @@ struct Lost {
     rows: u32,
     /// The first row of the last lost part. Tiles beside each other share their rows.
     last: Option<u32>,
-    why: Option<Gap>,
     has_any: bool,
 }
 
 impl Lost {
-    fn add(&mut self, why: Gap, row: u32, rows: u32) {
-        self.why.get_or_insert(why);
+    fn add(&mut self, row: u32, rows: u32) {
         if self.last != Some(row) {
             self.last = Some(row);
             self.rows += rows;
         }
     }
 
-    fn note(self) -> Result<Option<NotShown>> {
-        let Some(why) = self.why else {
+    fn note(self, instead: Instead) -> Result<Option<Note>> {
+        if self.last.is_none() {
             return Ok(None);
-        };
+        }
         if !self.has_any {
             return Err(Error::damaged("no strip or tile of the TIFF can be read"));
         }
-        let missing = Some(self.rows);
-        Ok(Some(NotShown::Rows {
-            missing,
-            why,
-            instead: Instead::Transparent,
+        Ok(Some(Note::Rows {
+            missing: Some(self.rows),
+            why: None,
+            instead,
         }))
     }
 }
 
 /// The pixels of a row in black and white, the first in the highest bit.
-fn bits(row: &[u8]) -> impl Iterator<Item = [u8; 4]> + '_ {
+fn bits(row: &[u8]) -> impl Iterator<Item = [u8; 1]> + '_ {
     row.iter().flat_map(|byte| {
-        (0..8).rev().map(move |bit| {
-            let gray = if byte >> bit & 1 == 1 { 255 } else { 0 };
-            [gray, gray, gray, 255]
-        })
+        (0..8)
+            .rev()
+            .map(move |bit| [if byte >> bit & 1 == 1 { 255 } else { 0 }])
     })
 }
 
 /// The conversion the image crate uses for a TIFF it decodes whole.
-fn cmyk_as_rgba(pixel: &[u8; 4]) -> [u8; 4] {
-    let key = 1.0 - f32::from(pixel[3]) / 255.0;
-    let light = |ink: u8| ((255.0 - f32::from(ink)) * key) as u8;
-    [light(pixel[0]), light(pixel[1]), light(pixel[2]), 255]
+fn cmyk(row: &[u8]) -> impl Iterator<Item = [u8; 3]> + '_ {
+    same::<4>(row).map(|[cyan, magenta, yellow, black]| {
+        let key = 1.0 - f32::from(black) / 255.0;
+        [cyan, magenta, yellow].map(|ink| ((255.0 - f32::from(ink)) * key) as u8)
+    })
 }
 
 fn not_in_parts() -> Error {
@@ -435,7 +557,7 @@ fn tiff_error(error: TiffError, limits: &Limits) -> Error {
             needed: None,
         },
         TiffError::UnsupportedError(error) => Error::not_supported(error.to_string()),
-        TiffError::IoError(_) => Error::damaged("a part of the TIFF is not in the file"),
+        TiffError::IoError(error) => data_error(&error),
         error => Error::damaged(error.to_string()),
     }
 }
@@ -444,11 +566,9 @@ fn tiff_error(error: TiffError, limits: &Limits) -> Error {
 mod tests {
     use std::io::Cursor;
 
-    use image::{DynamicImage, GenericImageView as _, ImageFormat, RgbImage};
-    use uturis_base::Stop;
-
     use super::*;
-    use crate::samples::{SIZE, pixel, result};
+    use crate::samples::{SIZE, opaque_result, pixel, result};
+    use image::{DynamicImage, GenericImageView as _, ImageFormat, RgbImage};
 
     fn reduced(bytes: &[u8], side: u32, may_have_gaps: bool, stop: &Stop) -> Result<Decoded> {
         let mut input = Cursor::new(bytes);
@@ -510,8 +630,8 @@ mod tests {
                 (sixteen.clone(), "16 bits"),
             ] {
                 assert_eq!(
-                    image(&bytes, side).into_rgba8(),
-                    result(side, true),
+                    image(&bytes, side),
+                    opaque_result(side),
                     "side {side}, {layout}"
                 );
             }
@@ -520,8 +640,7 @@ mod tests {
                     .write_image::<RGBA8>(SIZE[0], SIZE[1], &rgba)
                     .unwrap();
             });
-            let reduced = image(&alpha, side).into_rgba8();
-            assert_eq!(reduced, result(side, false), "RGBA, side {side}");
+            assert_eq!(image(&alpha, side), result(side), "RGBA, side {side}");
         }
 
         // Gray and CMYK against the whole decode of the image crate.
@@ -661,7 +780,7 @@ mod tests {
         let mut input = Cursor::new(&bytes);
         let mut source = Source::new(&mut input, &stop);
         let refusals = [
-            check(&mut source, &Limits::default()).err(),
+            decode(&mut source, Size::Within(20), &Limits::default(), false).err(),
             reduced(&bytes, 20, false, &stop).err(),
         ];
         for refusal in refusals {
@@ -714,17 +833,23 @@ mod tests {
         // The last strip has 3 rows. This takes a part of the one before it too.
         let cut = &bytes[..bytes.len() - row * 3 - 1];
         let decoded = reduced(cut, 2048, true, &Stop::new()).unwrap();
-        let rows = |decoded: &Decoded| match decoded.not_shown[..] {
-            [NotShown::Rows { missing, .. }] => missing,
-            _ => panic!("{:?}", decoded.not_shown),
+        let rows = |decoded: &Decoded| match decoded.notes[..] {
+            [
+                Note::Rows {
+                    missing,
+                    why: None,
+                    instead: Instead::White,
+                },
+            ] => missing,
+            _ => panic!("{:?}", decoded.notes),
         };
         assert_eq!(rows(&decoded), Some(8));
-        let full = result(2048, true);
+        let full = opaque_result(2048).into_rgba8();
         for (x, y, found) in decoded.image.into_rgba8().enumerate_pixels() {
             let wanted = if y < 35 {
                 full.get_pixel(x, y).0
             } else {
-                [0; 4]
+                [255; 4]
             };
             assert_eq!(found.0, wanted, "{x} {y}");
         }

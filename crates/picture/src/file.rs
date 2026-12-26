@@ -4,7 +4,7 @@ use std::io::{Cursor, Read, Seek};
 use uturis_base::{Error, Gap, LimitKind, Limits, NotShown, Result, Source, Stop};
 
 use crate::overlay::Overlay;
-use crate::pixels::{self, Decoded};
+use crate::pixels::{self, Decoded, Note};
 use crate::{Format, Info, end, jpeg, png, tiff, whole};
 
 /// A picture file that is open.
@@ -20,7 +20,8 @@ use crate::{Format, Info, end, jpeg, png, tiff, whole};
 /// let info = file.info(0, &stop)?;
 /// println!("{:?} with {} × {} pixels", info.format, info.width, info.height);
 /// let picture = file.decode(&Request::within(2048), &stop)?;
-/// assert_eq!(picture.rgba.len(), picture.width as usize * picture.height as usize * 4);
+/// let rgba = picture.pixels.into_rgba();
+/// assert_eq!(rgba.len(), picture.width as usize * picture.height as usize * 4);
 /// # Ok(())
 /// # }
 /// ```
@@ -65,20 +66,71 @@ pub enum Size {
     Within(u32),
 }
 
-/// The pixels of an upright picture.
+/// An upright picture.
 #[derive(Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Picture {
     pub width: u32,
     pub height: u32,
-    /// Red, green, blue and alpha with 8 bits each, row by row from the top, without space between
-    /// the rows.
-    ///
-    /// The colors are not multiplied with alpha. They are the values of the file, see
-    /// [`Info::profile`].
-    pub rgba: Vec<u8>,
+    pub pixels: Pixels,
     /// What the file has, and the pixels do not show.
     pub not_shown: Vec<NotShown>,
+}
+
+/// The pixels of a picture, as the file gives them: gray stays gray, so a scan needs a quarter of
+/// the memory.
+///
+/// Each number has 8 bits. The rows come from the top, without space between them. The colors are
+/// the values of the file, see [`Info::profile`].
+#[derive(Clone, PartialEq, Eq)]
+pub enum Pixels {
+    /// One byte for each pixel. Black and white is 0 and 255.
+    Gray(Vec<u8>),
+    /// Red, green and blue.
+    Rgb(Vec<u8>),
+    /// Red, green, blue and alpha. The colors are not multiplied with alpha. Gray with alpha has
+    /// this form too.
+    Rgba(Vec<u8>),
+}
+
+impl Pixels {
+    /// How many bytes a pixel has.
+    #[must_use]
+    pub fn channels(&self) -> usize {
+        match self {
+            Self::Gray(_) => 1,
+            Self::Rgb(_) => 3,
+            Self::Rgba(_) => 4,
+        }
+    }
+
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8] {
+        match self {
+            Self::Gray(bytes) | Self::Rgb(bytes) | Self::Rgba(bytes) => bytes,
+        }
+    }
+
+    /// Red, green, blue and alpha for each pixel, for a program that wants one form. The colors are
+    /// not multiplied with alpha.
+    ///
+    /// Gray and RGB need new memory for it, and are in memory together with the new bytes. The color
+    /// profile of a gray file does not fit them any more.
+    #[must_use]
+    pub fn into_rgba(self) -> Vec<u8> {
+        match self {
+            Self::Gray(bytes) => {
+                let pixels = bytes.iter().map(|&gray| [gray, gray, gray, 255]);
+                pixels.collect::<Vec<_>>().into_flattened()
+            }
+            Self::Rgb(bytes) => {
+                let pixels = bytes.as_chunks::<3>().0.iter();
+                let pixels = pixels.map(|&[red, green, blue]| [red, green, blue, 255]);
+                pixels.collect::<Vec<_>>().into_flattened()
+            }
+            Self::Rgba(bytes) => bytes,
+        }
+    }
 }
 
 impl Size {
@@ -163,10 +215,12 @@ impl<R: Read + Seek> PictureFile<R> {
         let head = source.head(Format::HEAD)?;
         let format = Format::detect(&head, hint).ok_or_else(|| Format::missing(&head))?;
         let found = find_frames(&mut source, format, size, limits);
-        let (frames, mut gap, list) = with_reason(found, &mut source, format, limits)?;
-        if let Some(gap) = &mut gap {
-            *gap = end::reason(&mut source, format, limits)?;
-        }
+        let (frames, has_gap, list) = with_reason(found, &mut source, format, limits)?;
+        let gap = if has_gap {
+            Some(end::reason(&mut source, format, limits)?)
+        } else {
+            None
+        };
         if frames > limits.frames {
             let most = limits.frames.into();
             return Err(pixels::limit(LimitKind::Frames, most, frames.into()));
@@ -223,30 +277,19 @@ impl<R: Read + Seek> PictureFile<R> {
     /// All kinds of [`Error`] except [`Error::UnknownFormat`] and [`Error::PasswordNeeded`].
     pub fn decode(&mut self, request: &Request, stop: &Stop) -> Result<Picture> {
         let (format, limits) = (self.format, self.limits);
-        let mut decoded = self.decode_frame(request, stop);
+        let decoded = self.decode_frame(request, stop);
         // Only then the file is needed again. A source that failed is not read any more.
-        let is_unsure = match &decoded {
-            Ok(decoded) => {
-                let mut parts = decoded.not_shown.iter();
-                parts.any(|part| matches!(part, NotShown::Rows { .. }))
-            }
+        let needs_reason = match &decoded {
+            Ok(decoded) => decoded.notes.iter().any(Note::needs_reason),
             Err(error) => is_fault_of_the_file(error),
         };
-        if is_unsure {
+        let mut reason = Gap::Damaged;
+        if needs_reason {
             let mut source = self.source(request.frame, stop)?;
-            let reason = end::reason(&mut source, format, &limits)?;
-            for part in decoded
-                .iter_mut()
-                .flat_map(|decoded| &mut decoded.not_shown)
-            {
-                if let NotShown::Rows { why, .. } = part {
-                    *why = reason;
-                }
-            }
-            decoded = decoded.map_err(|error| explain(error, reason));
+            reason = end::reason(&mut source, format, &limits)?;
         }
-        let decoded = decoded?;
-        pixels::finish(decoded, request.size, stop)
+        let decoded = decoded.map_err(|error| explain(error, reason))?;
+        pixels::finish(decoded, reason, request.size, stop)
     }
 
     fn decode_frame(&mut self, request: &Request, stop: &Stop) -> Result<Decoded> {
@@ -272,7 +315,7 @@ impl<R: Read + Seek> PictureFile<R> {
             return whole::frame(source, format, index, size, &limits);
         }
         if format == Format::Tiff {
-            tiff::check(source, &limits)?;
+            return tiff::decode(source, size, &limits, may_have_gaps);
         }
         let decoded = whole::decode(source, format, size, &limits);
         let in_parts = match &decoded {
@@ -280,11 +323,10 @@ impl<R: Read + Seek> PictureFile<R> {
             Err(Error::EndMissing | Error::Damaged { .. }) => may_have_gaps,
             _ => false,
         };
-        match format {
-            Format::Png if in_parts => png::rows(source, size, &limits, may_have_gaps),
-            Format::Tiff if in_parts => tiff::parts(source, size, &limits, may_have_gaps),
-            _ => decoded,
+        if format == Format::Png && in_parts {
+            return png::rows(source, size, &limits, may_have_gaps);
         }
+        decoded
     }
 
     /// Gives the input back.
@@ -315,37 +357,37 @@ impl<R: Read + Seek> PictureFile<R> {
     }
 }
 
-/// How many frames there are, why the list ends early, and how to reach them.
+/// How many frames there are, whether the list ends early, and how to reach them.
 fn find_frames(
     source: &mut Source<'_>,
     format: Format,
     size: u64,
     limits: &Limits,
-) -> Result<(u32, Option<Gap>, List)> {
+) -> Result<(u32, bool, List)> {
     Ok(match format {
         Format::Gif => {
-            let (frames, gap) = whole::gif_frames(source)?;
-            (frames, gap, List::Animation)
+            let (frames, has_gap) = whole::gif_frames(source)?;
+            (frames, has_gap, List::Animation)
         }
         Format::WebP => {
-            let (frames, gap) = whole::webp_frames(source, size)?;
-            (frames, gap, List::Animation)
+            let (frames, has_gap) = whole::webp_frames(source, size)?;
+            (frames, has_gap, List::Animation)
         }
         Format::Png => match png::animation(source, limits) {
             Ok(Some(animation)) if animation.has_own_still => {
-                (animation.frames.saturating_add(1), None, List::AfterStill)
+                (animation.frames.saturating_add(1), false, List::AfterStill)
             }
-            Ok(Some(animation)) => (animation.frames.max(1), None, List::Animation),
-            Ok(None) => (1, None, List::One),
+            Ok(Some(animation)) => (animation.frames.max(1), false, List::Animation),
+            Ok(None) => (1, false, List::One),
             // The error comes again when the picture is asked for.
-            Err(Error::Damaged { .. } | Error::EndMissing) => (1, None, List::One),
+            Err(Error::Damaged { .. } | Error::EndMissing) => (1, false, List::One),
             Err(error) => return Err(error),
         },
         Format::Tiff => {
-            let tiff::Pages { places, gap } = tiff::pages(source, limits)?;
-            (places.len() as u32, gap, List::Pages(places))
+            let tiff::Pages { places, has_gap } = tiff::pages(source, limits)?;
+            (places.len() as u32, has_gap, List::Pages(places))
         }
-        _ => (1, None, List::One),
+        _ => (1, false, List::One),
     })
 }
 
@@ -394,7 +436,20 @@ impl fmt::Debug for Picture {
             .debug_struct("Picture")
             .field("width", &self.width)
             .field("height", &self.height)
+            .field("pixels", &self.pixels)
             .field("not_shown", &self.not_shown)
             .finish_non_exhaustive()
+    }
+}
+
+/// Without the bytes, because there are millions of them.
+impl fmt::Debug for Pixels {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = match self {
+            Self::Gray(_) => "Gray",
+            Self::Rgb(_) => "Rgb",
+            Self::Rgba(_) => "Rgba",
+        };
+        write!(formatter, "{name}({} bytes)", self.as_bytes().len())
     }
 }

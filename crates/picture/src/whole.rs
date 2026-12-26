@@ -3,10 +3,10 @@
 use image::codecs::{gif::GifDecoder, png::PngDecoder, webp::WebPDecoder};
 use image::error::UnsupportedErrorKind;
 use image::{AnimationDecoder, DynamicImage, ImageDecoder, ImageError, ImageReader};
-use uturis_base::{Error, Gap, LimitKind, Limits, Result, Source};
+use uturis_base::{Error, LimitKind, Limits, Result, Source};
 
 use crate::info::{Channels, Direction, Info, Profile, Resolution};
-use crate::pixels::{Decoded, check_result, check_whole, depth, gap};
+use crate::pixels::{Decoded, allow_gap, check_result, check_whole, data_error, depth};
 use crate::{Format, Size, exif};
 
 pub(crate) fn info(
@@ -55,6 +55,7 @@ fn read_info(
         },
         bits: channel_bits(color),
         profile: icc.map(Profile::Icc).or(own),
+        jpeg: None,
     })
 }
 
@@ -96,11 +97,11 @@ fn read(source: &mut Source<'_>, format: Format, size: Size, limits: &Limits) ->
     check_result([width, height], size, limits)?;
     check_whole([width, height], decoder.total_bytes(), limits)?;
     let direction = Direction::from_image(decoder.orientation().map_err(problem)?);
-    let not_shown = depth(channel_bits(decoder.color_type()));
+    let notes = depth(channel_bits(decoder.color_type()));
     Ok(Decoded {
         image: DynamicImage::from_decoder(decoder).map_err(problem)?,
         direction,
-        not_shown,
+        notes,
     })
 }
 
@@ -186,20 +187,21 @@ fn read_frame(
     Ok(Decoded {
         image: DynamicImage::ImageRgba8(frame.into_buffer()),
         direction,
-        not_shown: Vec::new(),
+        notes: Vec::new(),
     })
 }
 
-/// Counts the frames of a GIF without decoding them.
-pub(crate) fn gif_frames(source: &mut Source<'_>) -> Result<(u32, Option<Gap>)> {
+/// Counts the frames of a GIF without decoding them, and says whether the list ends early.
+pub(crate) fn gif_frames(source: &mut Source<'_>) -> Result<(u32, bool)> {
     let mut frames = 0;
     let result = count_gif_frames(source, &mut frames);
-    let gap = match source.settle(result) {
-        Ok(()) => None,
+    let mut has_gap = false;
+    if let Err(error) = source.settle(result) {
         // The decoder has the better message for a file without a frame.
-        Err(error) => Some(gap(error, true)?),
-    };
-    Ok((frames.max(1), gap))
+        allow_gap(error, true)?;
+        has_gap = true;
+    }
+    Ok((frames.max(1), has_gap))
 }
 
 fn count_gif_frames(source: &mut Source<'_>, frames: &mut u32) -> Result<()> {
@@ -214,7 +216,7 @@ fn count_gif_frames(source: &mut Source<'_>, frames: &mut u32) -> Result<()> {
 }
 
 /// Counts the frames of a WebP. The list of its parts has them.
-pub(crate) fn webp_frames(source: &mut Source<'_>, size: u64) -> Result<(u32, Option<Gap>)> {
+pub(crate) fn webp_frames(source: &mut Source<'_>, size: u64) -> Result<(u32, bool)> {
     let decoder = image_webp::WebPDecoder::new(source.restart());
     let list = decoder.map(|decoder| (decoder.num_frames(), decoder.is_animated()));
     let list = list.map_err(|error| Error::damaged(error.to_string()));
@@ -224,10 +226,10 @@ pub(crate) fn webp_frames(source: &mut Source<'_>, size: u64) -> Result<(u32, Op
             let content = head.get(4..8).and_then(|bytes| bytes.try_into().ok());
             let content = content.map_or(0, u32::from_le_bytes);
             let is_short = is_animated && u64::from(content) + 8 > size;
-            Ok((frames.max(1), is_short.then_some(Gap::Damaged)))
+            Ok((frames.max(1), is_short))
         }
         // The error comes again when the picture is asked for.
-        Err(Error::Damaged { .. } | Error::EndMissing) => Ok((1, None)),
+        Err(Error::Damaged { .. } | Error::EndMissing) => Ok((1, false)),
         Err(error) => Err(error),
     }
 }
@@ -249,7 +251,7 @@ fn image_error(error: ImageError, format: Format, limits: &Limits) -> Error {
             UnsupportedErrorKind::Color(kind) => format!("the colors {kind:?}"),
             _ => error.to_string(),
         }),
-        ImageError::IoError(_) => Error::damaged("a part of the picture is not in the file"),
+        ImageError::IoError(error) => data_error(&error),
         _ if has_text => Error::damaged("a part of the file has a wrong form"),
         // The message without the name of the format before it.
         ImageError::Decoding(error) => Error::damaged(

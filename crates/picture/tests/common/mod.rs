@@ -282,6 +282,52 @@ impl image::GenericImageView for Large {
     }
 }
 
+/// A gray scan of a page: white with dark lines.
+pub fn scan(x: u32, y: u32) -> u8 {
+    if (y / 60).is_multiple_of(3) && !(x / 9).is_multiple_of(5) {
+        30
+    } else {
+        250
+    }
+}
+
+/// The scan with 8 bits for each pixel.
+pub fn gray_png(width: u32, height: u32) -> Vec<u8> {
+    let mut info = png::Info::with_size(width, height);
+    info.color_type = png::ColorType::Grayscale;
+    let rows = (0..height).map(|y| {
+        let row = (0..width).map(|x| scan(x, y));
+        std::iter::once(0).chain(row).collect()
+    });
+    png_of_rows(info, flate2::Compression::fast(), rows)
+}
+
+/// The scan in black and white, eight pixels in a byte, in strips of 64 rows.
+pub fn black_and_white_tiff(width: u32, height: u32) -> Vec<u8> {
+    let row = |y| {
+        (0..width.div_ceil(8)).map(move |byte| {
+            (0..8).fold(0, |bits, bit| {
+                bits << 1 | u8::from(scan(byte * 8 + bit, y) > 128)
+            })
+        })
+    };
+    let strips = (0..height).step_by(64).map(|y| {
+        let mut stream = ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+        for y in y..height.min(y + 64) {
+            stream.write_all(&row(y).collect::<Vec<u8>>()).unwrap();
+        }
+        stream.finish().unwrap()
+    });
+    let mut tiff = tiff_of_strips([width, height], 64, None, 8, &strips.collect::<Vec<_>>());
+    // One sample of one bit, and 1 for white.
+    for (tag, value) in [(258_u16, 1_u8), (262, 1), (277, 1)] {
+        let entry = [&tag.to_le_bytes()[..], &[4, 0, 1, 0, 0, 0]].concat();
+        let place = tiff.windows(8).position(|part| part == entry).unwrap() + 8;
+        tiff[place] = value;
+    }
+    tiff
+}
+
 /// A PNG in black with one bit for each pixel.
 pub fn black_png(side: u32) -> Vec<u8> {
     let mut info = png::Info::with_size(side, side);
@@ -354,8 +400,17 @@ pub fn size(picture: &Picture) -> (u32, u32) {
 }
 
 pub fn at(picture: &Picture, x: u32, y: u32) -> [u8; 4] {
-    let at = (y * picture.width + x) as usize;
-    picture.rgba.as_chunks().0[at]
+    let at = (y * picture.width + x) as usize * picture.pixels.channels();
+    match picture.pixels.as_bytes()[at..][..picture.pixels.channels()] {
+        [gray] => [gray, gray, gray, 255],
+        [red, green, blue] => [red, green, blue, 255],
+        [red, green, blue, alpha] => [red, green, blue, alpha],
+        _ => panic!("{picture:?}"),
+    }
+}
+
+pub fn rgba(picture: &Picture) -> Vec<[u8; 4]> {
+    picture.pixels.clone().into_rgba().as_chunks().0.to_vec()
 }
 
 pub fn is_near(one: [u8; 4], other: [u8; 4], tolerance: u8) -> bool {

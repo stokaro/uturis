@@ -144,13 +144,17 @@ impl<'a> Source<'a> {
     ///    this holds for each later result too. The first result has the error of the source
     ///    itself, and each later one has a new error with its kind and its text.
     /// 3. The error of the decoder.
+    ///
+    /// A result that comes from another call of this function stays as it is.
     pub fn settle<T>(&mut self, result: Result<T>) -> Result<T> {
         self.was_too_short = std::mem::take(&mut self.is_too_short);
         // A decoder can notice the stop by itself, and then no read comes after it.
         if self.is_stopped || result.is_err() {
             self.stop.check()?;
         }
-        if let Some(failure) = &mut self.failure {
+        if let Some(failure) = &mut self.failure
+            && !matches!(result, Err(Error::Read(_)))
+        {
             let again = || io::Error::new(failure.kind, failure.text.clone());
             return Err(Error::Read(failure.error.take().unwrap_or_else(again)));
         }

@@ -2,17 +2,53 @@
 //! result.
 
 use std::cell::Cell;
+use std::io;
 
 use image::{DynamicImage, GenericImageView, ImageBuffer, Pixel, imageops};
-use uturis_base::{Error, Gap, LimitKind, Limits, NotShown, Result, Stop};
+use uturis_base::{Error, Gap, Instead, LimitKind, Limits, NotShown, Result, Stop};
 
-use crate::{Direction, Picture, Size, reduce};
+use crate::{Direction, Picture, Pixels, Size};
 
 /// What the reader of one format gives.
 pub(crate) struct Decoded {
     pub image: DynamicImage,
     pub direction: Direction,
-    pub not_shown: Vec<NotShown>,
+    pub notes: Vec<Note>,
+}
+
+/// What the picture does not show, as a reader knows it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Note {
+    Rows {
+        missing: Option<u32>,
+        /// `None` if the reader cannot tell. The end of the file says it then.
+        why: Option<Gap>,
+        instead: Instead,
+    },
+    Depth {
+        bits: u8,
+    },
+}
+
+impl Note {
+    pub fn needs_reason(&self) -> bool {
+        matches!(self, Self::Rows { why: None, .. })
+    }
+
+    fn with_reason(self, reason: Gap) -> NotShown {
+        match self {
+            Self::Rows {
+                missing,
+                why,
+                instead,
+            } => NotShown::Rows {
+                missing,
+                why: why.unwrap_or(reason),
+                instead,
+            },
+            Self::Depth { bits } => NotShown::Depth { bits },
+        }
+    }
 }
 
 /// Refuses a result that is over a limit, before a pixel is decoded.
@@ -58,79 +94,75 @@ pub(crate) fn limit(kind: LimitKind, most: u64, needed: u64) -> Error {
     }
 }
 
-/// The gap that a cut or damaged file leaves, if the caller wants to see the rest of the picture.
-pub(crate) fn gap(error: Error, is_allowed: bool) -> Result<Gap> {
+/// An `io::Error` that a decoder made. One of the source never comes here, because [`Source`] has it.
+///
+/// [`Source`]: uturis_base::Source
+pub(crate) fn data_error(error: &io::Error) -> Error {
+    match error.kind() {
+        io::ErrorKind::UnexpectedEof => Error::EndMissing,
+        _ => Error::damaged("its data has a wrong form"),
+    }
+}
+
+/// Goes on after damage if the caller wants to see the rest of the picture.
+pub(crate) fn allow_gap(error: Error, is_allowed: bool) -> Result<()> {
     match error {
-        Error::EndMissing if is_allowed => Ok(Gap::EndMissing),
-        Error::Damaged { .. } if is_allowed => Ok(Gap::Damaged),
+        Error::EndMissing | Error::Damaged { .. } if is_allowed => Ok(()),
         error => Err(error),
     }
 }
 
 /// The note about colors with more than 8 bits.
-pub(crate) fn depth(bits: u8) -> Vec<NotShown> {
+pub(crate) fn depth(bits: u8) -> Vec<Note> {
     let is_deep = bits > 8;
     is_deep
-        .then_some(NotShown::Depth { bits })
+        .then_some(Note::Depth { bits })
         .into_iter()
         .collect()
 }
 
-/// Turns the picture, makes it small enough, and gives its pixels in the form of a result.
-pub(crate) fn finish(decoded: Decoded, size: Size, stop: &Stop) -> Result<Picture> {
+/// Turns the picture, makes it small enough, and gives its pixels in the form of a result. `reason`
+/// is for the notes without one.
+pub(crate) fn finish(decoded: Decoded, reason: Gap, size: Size, stop: &Stop) -> Result<Picture> {
     let Decoded {
         image,
         direction,
-        not_shown,
+        notes,
     } = decoded;
     stop.check()?;
     let image = upright(image, direction, size.side(), stop);
     stop.check()?;
+    let notes = notes.into_iter().map(|note| note.with_reason(reason));
     Ok(Picture {
         width: image.width(),
         height: image.height(),
-        rgba: rgba_of(image, stop)?,
-        not_shown,
+        pixels: match image {
+            DynamicImage::ImageLuma8(image) => Pixels::Gray(image.into_raw()),
+            DynamicImage::ImageRgb8(image) => Pixels::Rgb(image.into_raw()),
+            DynamicImage::ImageRgba8(image) => Pixels::Rgba(image.into_raw()),
+            image @ DynamicImage::ImageLuma16(_) => Pixels::Gray(image.into_luma8().into_raw()),
+            image if !image.color().has_alpha() => Pixels::Rgb(image.into_rgb8().into_raw()),
+            image => Pixels::Rgba(image.into_rgba8().into_raw()),
+        },
+        not_shown: notes.collect(),
     })
 }
 
 /// How many bytes of a large picture are written before the next look for a stop.
 const STEP: usize = 16 * 1024 * 1024;
 
-/// Memory for pixels. The system can have less of it than the caller allows.
-pub(crate) fn empty(count: u64, limits: &Limits, stop: &Stop) -> Result<Vec<u8>> {
+/// Memory for pixels, each byte with the same value. The system can have less of it than the caller
+/// allows.
+pub(crate) fn filled(value: u8, count: u64, limits: &Limits, stop: &Stop) -> Result<Vec<u8>> {
     let no_memory = || limit(LimitKind::DecoderBytes, limits.decoder_bytes, count);
     let count = usize::try_from(count).map_err(|_| no_memory())?;
     let mut bytes = Vec::new();
     bytes.try_reserve_exact(count).map_err(|_| no_memory())?;
     while bytes.len() < count {
         stop.check()?;
-        bytes.resize(count.min(bytes.len() + STEP), 0);
+        bytes.resize(count.min(bytes.len() + STEP), value);
     }
     Ok(bytes)
-}
-
-/// The same bytes as those of `DynamicImage::into_rgba8`.
-fn rgba_of(image: DynamicImage, stop: &Stop) -> Result<Vec<u8>> {
-    let (bytes, samples) = match image {
-        DynamicImage::ImageRgba8(image) => return Ok(image.into_raw()),
-        DynamicImage::ImageLuma8(image) => (image.into_raw(), 1),
-        DynamicImage::ImageLumaA8(image) => (image.into_raw(), 2),
-        DynamicImage::ImageRgb8(image) => (image.into_raw(), 3),
-        // They are short, because each pixel has many bytes.
-        other => return Ok(other.into_rgba8().into_raw()),
-    };
-    let mut rgba = Vec::with_capacity(bytes.len() / samples * 4);
-    for part in bytes.chunks(STEP / 4 * samples) {
-        stop.check()?;
-        let start = rgba.len();
-        rgba.resize(start + part.len() / samples * 4, 0);
-        let (places, _) = rgba[start..].as_chunks_mut::<4>();
-        for (place, pixel) in places.iter_mut().zip(reduce::rgba(part, samples)) {
-            *place = pixel;
-        }
-    }
-    Ok(rgba)
 }
 
 /// Turns the picture and makes it small enough, in one step and without a copy of the full size

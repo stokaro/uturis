@@ -27,6 +27,31 @@ pub struct Info {
     pub bits: u8,
     /// `None` if the file has none, or one that is damaged. The gamma value of a PNG is not here.
     pub profile: Option<Profile>,
+    /// Only for a JPEG.
+    pub jpeg: Option<JpegInfo>,
+}
+
+/// What a program has to know before it puts the bytes of a JPEG into another file, such as a PDF.
+///
+/// # CMYK
+///
+/// In a CMYK file with the mark of Adobe, 255 stands for no ink and 0 for all of it. A PDF needs a
+/// `Decode` array for such values. Without the mark it is the other way around.
+///
+/// [`PictureFile::decode`](crate::PictureFile::decode) takes 255 as no ink for both. Such a file
+/// without the mark is rare, and becomes a negative.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct JpegInfo {
+    /// The numbers of a pixel: 1 for gray, 3 for colors, and 4 for CMYK. A file with 2 is rare. It
+    /// is [`Channels::Gray`] here, and the second number is taken as alpha.
+    pub components: u8,
+    /// Whether it is one of the rare files without a loss, which most programs cannot read.
+    pub is_lossless: bool,
+    /// The number for the colors in the mark of Adobe, if the file has this mark: 0 if the numbers
+    /// are RGB or CMYK as they are, 1 for YCbCr, and 2 for CMYK whose first three numbers are
+    /// stored as YCbCr.
+    pub adobe_transform: Option<u8>,
 }
 
 impl Info {

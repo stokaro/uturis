@@ -1,9 +1,9 @@
 //! The picture that the tests of the readers share.
 
-use image::RgbaImage;
-use uturis_base::Limits;
+use image::DynamicImage;
+use uturis_base::{Limits, Stop};
 
-use crate::reduce::Reducer;
+use crate::reduce::Canvas;
 
 pub(crate) const SIZE: [u32; 2] = [61, 43];
 
@@ -13,25 +13,24 @@ pub(crate) fn pixel(x: u32, y: u32) -> [u8; 4] {
     [(x * 4) as u8, (y * 5) as u8, edge, (255 - x * 3) as u8]
 }
 
-/// The picture in the size of a result: the pixels themselves, or the average of each block.
-pub(crate) fn expected(side: u16, opaque: bool) -> RgbaImage {
-    let mut reducer = Reducer::new(SIZE, side, &Limits::default()).unwrap();
+/// What a reader gives for a result of this size: the average of each block, or the pixels
+/// themselves if they all fit.
+pub(crate) fn result(side: u32) -> DynamicImage {
+    average(side, pixel)
+}
+
+/// The same without alpha.
+pub(crate) fn opaque_result(side: u32) -> DynamicImage {
+    average(side, |x, y| {
+        let [red, green, blue, _] = pixel(x, y);
+        [red, green, blue]
+    })
+}
+
+fn average<const N: usize>(side: u32, pixel: impl Fn(u32, u32) -> [u8; N]) -> DynamicImage {
+    let mut canvas = Canvas::new(SIZE, side, &Limits::default(), &Stop::new()).unwrap();
     for y in 0..SIZE[1] {
-        let row = (0..SIZE[0]).map(|x| sample(x, y, opaque));
-        reducer.add([0, y], 1, row);
+        canvas.add([0, y], 1, (0..SIZE[0]).map(|x| pixel(x, y)));
     }
-    reducer.finish().unwrap()
-}
-
-/// What a reader gives for a result of this size. The pixels stay the same if they all fit.
-pub(crate) fn result(side: u32, opaque: bool) -> RgbaImage {
-    if side >= SIZE[0].max(SIZE[1]) {
-        return RgbaImage::from_fn(SIZE[0], SIZE[1], |x, y| image::Rgba(sample(x, y, opaque)));
-    }
-    expected(side as u16, opaque)
-}
-
-fn sample(x: u32, y: u32, opaque: bool) -> [u8; 4] {
-    let [red, green, blue, alpha] = pixel(x, y);
-    [red, green, blue, if opaque { 255 } else { alpha }]
+    canvas.finish().unwrap()
 }

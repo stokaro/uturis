@@ -174,27 +174,35 @@ fn a_cut_picture_shows_its_first_rows_if_the_caller_wants_them() {
                 assert_eq!(at(&part, x, y), at(&whole, x, y), "{format:?} {x} {y}");
             }
         }
-        let is_gray = part.not_shown.iter().any(|note| {
-            matches!(
-                note,
-                NotShown::Rows {
-                    instead: Instead::Gray,
-                    ..
-                }
-            )
-        });
-        assert_eq!(is_gray, format == Format::Jpeg);
-        let empty = if is_gray {
-            [128, 128, 128, 255]
-        } else {
-            [0; 4]
+        let (instead, empty) = match format {
+            Format::Jpeg => (Instead::Gray, [128, 128, 128, 255]),
+            _ => (Instead::White, [255; 4]),
         };
+        assert!(
+            matches!(part.not_shown[..], [NotShown::Rows { instead: found, .. }] if found == instead),
+            "{part:?}"
+        );
         assert_eq!(at(&part, 30, 639), empty, "{format:?}");
 
         let small = decode(cut, &Request::within(160).with_gaps()).unwrap();
         assert_eq!(size(&small), (15, 160), "{format:?}");
         assert_eq!(rows(&small), Some((Some(missing), Gap::EndMissing)));
     }
+}
+
+#[test]
+fn a_missing_part_is_transparent_if_the_picture_has_alpha() {
+    let image = DynamicImage::from(picture(SMALL.0, 640).to_rgba8());
+    let bytes = encode(&image, ImageFormat::Png);
+    let part = decode(&bytes[..bytes.len() / 2], &Request::full().with_gaps()).unwrap();
+    assert!(matches!(
+        part.not_shown[..],
+        [NotShown::Rows {
+            instead: Instead::Transparent,
+            ..
+        }]
+    ));
+    assert_eq!(at(&part, 30, 639), [0; 4]);
 }
 
 #[test]
@@ -226,7 +234,7 @@ fn a_jpeg_without_its_last_marker_misses_no_row() {
     assert!(matches!(error, Some(Error::EndMissing)), "{error:?}");
     let picture = decode(cut, &Request::full().with_gaps()).unwrap();
     assert_eq!(rows(&picture), Some((Some(0), Gap::EndMissing)));
-    assert!(picture.rgba == decode(&bytes, &Request::full()).unwrap().rgba);
+    assert!(picture.pixels == decode(&bytes, &Request::full()).unwrap().pixels);
 }
 
 #[test]

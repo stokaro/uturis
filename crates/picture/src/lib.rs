@@ -1,8 +1,9 @@
 //! Reads picture files and gives their pixels.
 //!
 //! [`PictureFile`] opens a file, [`PictureFile::info`] reads the head of a frame, and
-//! [`PictureFile::decode`] gives its pixels: upright, in RGBA with 8 bits, in full size or within a
-//! longest side. The input is a slice, or anything that can be read at any place. The content
+//! [`PictureFile::decode`] gives its pixels: upright, with 8 bits for each channel, in full size or
+//! within a longest side. They are gray, RGB or RGBA, as in the file, and [`Pixels::into_rgba`]
+//! makes one form out of the three. The input is a slice, or anything that can be read at any place. The content
 //! decides the format, and never the name. The crate changes no file, uses no network and starts no
 //! program.
 //!
@@ -28,7 +29,7 @@
 //!
 //! Such a file is an error, unless the caller asks for a picture with gaps. The table says which
 //! formats can give one. The result then says how many rows are missing, why, and what it shows
-//! instead: gray for JPEG, and transparent pixels for PNG and TIFF.
+//! instead: gray for JPEG, and for PNG and TIFF white, or transparent pixels if there is alpha.
 //!
 //! [`Error::EndMissing`] and [`Gap::EndMissing`] need a sure sign, so that a complete file with one
 //! wrong byte is never called cut:
@@ -50,15 +51,18 @@
 //! - [`Limits::decoder_bytes`] counts for the pixels as the file has them: the whole picture, or a
 //!   row, strip or tile. The averages for a small result have the same limit.
 //!
-//! The pixels are not all of the memory. With the usual limits, the process grew by at most this in
-//! our measurements:
+//! The pixels are not all of the memory. This is how far the process grew in our measurements:
 //!
 //! | Picture | Result | Memory |
 //! | --- | --- | --- |
-//! | JPEG, PNG and TIFF with 100 megapixels | within 2048 | 42 to 64 MiB |
-//! | PNG with 900 megapixels | within 2048 | 80 MiB |
-//! | 96 MiB of pixels, decoded whole | within 2048 | 55 to 190 MiB |
-//! | 96 MiB of pixels, decoded whole | full size | up to 195 MiB |
+//! | JPEG, PNG and TIFF with 100 megapixels in RGB | within 2048 | 54 to 61 MiB |
+//! | PNG with 900 megapixels in black and white | within 2048 | 20 MiB |
+//! | JPEG, PNG and TIFF with 25 megapixels in RGB | full size | 73 MiB |
+//! | JPEG and PNG with 100 megapixels in gray | full size | 96 MiB |
+//! | TIFF with 139 megapixels in black and white | full size | 134 MiB |
+//!
+//! The first two rows are with the usual limits. A picture that has to be turned is there twice for
+//! a moment, and colors with more than 8 bits need more than the result.
 //!
 //! A JPEG that is progressive needs more, and it is refused or decoded in a smaller size if its
 //! work needs more than twice [`Limits::decoder_bytes`]. A later frame of an animation needs three
@@ -78,12 +82,12 @@
 //! what they mean. Whether this crate or the program makes sRGB out of them is still open, see
 //! [issue 1](https://github.com/stokaro/uturis/issues/1).
 //!
-//! Three things happen on the way to RGBA with 8 bits:
+//! Three things happen to the values on the way:
 //!
 //! - More than 8 bits are cut to 8, and [`NotShown::Depth`] says so. Floating point values below 0
 //!   and above 1 become 0 and 1, so bright parts of an HDR picture become white.
-//! - CMYK becomes RGB with a simple formula, see [`Channels::Cmyk`].
-//! - Gray values and palettes become RGB.
+//! - CMYK becomes RGB with a simple formula, see [`Channels::Cmyk`] and [`JpegInfo`].
+//! - Palettes become RGB, and black and white becomes gray.
 //!
 //! [`Error::Damaged`]: uturis_base::Error::Damaged
 //! [`Error::EndMissing`]: uturis_base::Error::EndMissing
@@ -109,6 +113,6 @@ mod samples;
 mod tiff;
 mod whole;
 
-pub use file::{Picture, PictureFile, Request, Size};
+pub use file::{Picture, PictureFile, Pixels, Request, Size};
 pub use format::Format;
-pub use info::{Channels, Direction, Info, Profile, Resolution};
+pub use info::{Channels, Direction, Info, JpegInfo, Profile, Resolution};

@@ -342,6 +342,11 @@ fn a_source_that_failed_once_gives_no_other_answer() {
         panic!("the error is lost");
     };
     assert!(first.get_ref().unwrap().is::<ArchiveChanged>());
+    // A function around the first one can settle its result again.
+    let Err(Error::Read(first)) = source.settle(Err::<u64, _>(Error::Read(first))) else {
+        panic!("the error is lost");
+    };
+    assert!(first.get_ref().unwrap().is::<ArchiveChanged>());
     // A second decoder, one that is content, and one that reads nothing.
     for (count, is_content) in [(10, false), (10, true), (0, true)] {
         let next = sum(source.restart(), count, is_content);

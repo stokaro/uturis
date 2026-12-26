@@ -4,7 +4,7 @@ mod common;
 
 use std::io::Cursor;
 
-use common::{at, open, pages, size};
+use common::{at, open, pages, rgba, size};
 use image::{DynamicImage, Rgba, RgbaImage};
 use uturis_base::{Error, Gap, LimitKind, Limits, Stop};
 use uturis_picture::{Direction, Format, PictureFile, Request};
@@ -191,14 +191,8 @@ fn every_page_of_a_tiff_has_its_own_head() {
         let request = Request::full().of_frame(index);
         let picture = file.decode(&request, &stop).unwrap();
         assert_eq!(size(&picture), info.upright_size());
-        assert!(
-            picture
-                .rgba
-                .as_chunks()
-                .0
-                .iter()
-                .all(|&found| found == [gray, gray, gray, 255])
-        );
+        let wanted = [gray, gray, gray, 255];
+        assert!(rgba(&picture).iter().all(|&found| found == wanted));
     }
     // A page over the limits is reduced from its strips, and not the first one.
     let mut limits = Limits::default();

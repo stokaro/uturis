@@ -2,10 +2,12 @@
 
 mod common;
 
-use common::{SMALL, Sample, at, decode, encode, info, is_near, open, picture, pixel, size};
+use common::{SMALL, Sample, at, decode, encode, info, is_near, open, picture, pixel, rgba, size};
 use image::{DynamicImage, ImageFormat};
 use uturis_base::{Error, Limits, NotShown, Stop};
-use uturis_picture::{Channels, Direction, Format, PictureFile, Profile, Request, Resolution};
+use uturis_picture::{
+    Channels, Direction, Format, PictureFile, Pixels, Profile, Request, Resolution,
+};
 
 #[test]
 fn every_format_gives_its_size_and_its_pixels() {
@@ -27,10 +29,7 @@ fn every_format_gives_its_size_and_its_pixels() {
         if format == Format::Dds {
             assert_eq!(size(&picture), (64, 44));
             assert!(
-                picture
-                    .rgba
-                    .as_chunks::<4>()
-                    .0
+                rgba(&picture)
                     .iter()
                     .all(|&pixel| pixel == [255, 0, 0, 255])
             );
@@ -80,8 +79,8 @@ fn dxt1_dds_uses_the_built_in_decoder() {
         let picture = decode(&dds, &request).unwrap();
         assert_eq!(size(&picture), (side, side));
         assert_eq!(
-            picture.rgba,
-            [255, 0, 0, 255].repeat((side * side) as usize)
+            rgba(&picture),
+            vec![[255, 0, 0, 255]; (side * side) as usize]
         );
     }
 }
@@ -132,7 +131,7 @@ fn transparent_colors_are_not_multiplied() {
         ImageFormat::Tga,
     ] {
         let picture = decode(&encode(&image, format), &Request::full()).unwrap();
-        let first_row = &picture.rgba.as_chunks::<4>().0[..9];
+        let first_row = &rgba(&picture)[..9];
         for (x, found) in first_row.iter().enumerate() {
             assert_eq!(*found, [200, 100, 50, x as u8 * 30], "{format:?}");
         }
@@ -141,6 +140,143 @@ fn transparent_colors_are_not_multiplied() {
 
 /// From a place in the upright picture to the one in the stored picture.
 type Place = fn(u32, u32) -> (u32, u32);
+
+#[test]
+fn a_result_has_the_channels_of_the_file() {
+    let rgba = picture(90, 40);
+    let gray_alpha = DynamicImage::from(rgba.to_luma_alpha8());
+    let kinds = [
+        (DynamicImage::from(rgba.to_luma8()), 1),
+        (DynamicImage::from(rgba.to_luma16()), 1),
+        (DynamicImage::from(rgba.to_rgb8()), 3),
+        (DynamicImage::from(rgba.to_rgb16()), 3),
+        (DynamicImage::from(rgba.to_rgba16()), 4),
+        (gray_alpha, 4),
+        (rgba, 4),
+    ];
+    // With these limits a picture is decoded whole, or in parts.
+    let mut few = Limits::default();
+    few.pixels = 90 * 40 - 1;
+    for (image, channels) in kinds {
+        for format in [ImageFormat::Png, ImageFormat::Tiff] {
+            if format == ImageFormat::Tiff && matches!(image, DynamicImage::ImageLumaA8(_)) {
+                continue;
+            }
+            let bytes = match format {
+                ImageFormat::Png => common::png_with_exif(&image, &common::exif(6, 0)),
+                _ => encode(&image, format),
+            };
+            for limits in [Limits::default(), few] {
+                let picture = common::decode_with(&bytes, &Request::within(60), &limits).unwrap();
+                let what = format!("{format:?} {:?} {limits:?}", image.color());
+                assert_eq!(picture.pixels.channels(), channels, "{what}");
+                let count = (picture.width * picture.height) as usize;
+                assert_eq!(picture.pixels.as_bytes().len(), count * channels, "{what}");
+                assert_eq!(picture.pixels.into_rgba().len(), count * 4, "{what}");
+            }
+        }
+    }
+    let gray = encode(
+        &DynamicImage::from(picture(9, 9).to_luma8()),
+        ImageFormat::Jpeg,
+    );
+    let picture = decode(&gray, &Request::full()).unwrap();
+    assert!(matches!(picture.pixels, Pixels::Gray(_)));
+    assert_eq!(format!("{:?}", picture.pixels), "Gray(81 bytes)");
+    let scan = common::black_and_white_tiff(90, 130);
+    assert_eq!(info(&scan).bits, 1);
+    for limits in [Limits::default(), few] {
+        let picture = common::decode_with(&scan, &Request::within(70), &limits).unwrap();
+        assert!(matches!(picture.pixels, Pixels::Gray(_)), "{picture:?}");
+    }
+    let picture = decode(&scan, &Request::full()).unwrap();
+    let wanted: Vec<u8> = (0..90 * 130)
+        .map(|place| {
+            if common::scan(place % 90, place / 90) > 128 {
+                255
+            } else {
+                0
+            }
+        })
+        .collect();
+    assert_eq!(picture.pixels, Pixels::Gray(wanted));
+}
+
+/// Made by `cjpeg -lossless 1` out of 9 × 6 invented pixels.
+const LOSSLESS_JPEG: &str = "\
+    ffd8ffee000e41646f626500640000000000ffc30011080006000903521100471100421100ffc4001800\
+    010101010100000000000000000000000005060807ffda000c03520047004200010000e7fe7ff27b85c2\
+    e170b85c2e1706c970b85c2e170b85c2e0d92e170b85c2e170b85c1b25c2e170b85c2e170b8364b85c2e\
+    170b85c2e1706c970b85c2e170b85c2e1fffd9";
+
+#[test]
+fn the_head_of_a_jpeg_says_what_a_pdf_has_to_know() {
+    let jpeg = |bytes: &[u8]| {
+        let info = info(bytes);
+        let jpeg = info.jpeg.unwrap();
+        (jpeg.components, jpeg.is_lossless, jpeg.adobe_transform)
+    };
+    let rgb = encode(
+        &DynamicImage::from(picture(20, 9).to_rgb8()),
+        ImageFormat::Jpeg,
+    );
+    let gray = encode(
+        &DynamicImage::from(picture(20, 9).to_luma8()),
+        ImageFormat::Jpeg,
+    );
+    assert_eq!(jpeg(&rgb), (3, false, None));
+    assert_eq!(jpeg(&gray), (1, false, None));
+    let marked = common::with_segment(rgb, 0xee, b"Adobe\0\x64\0\0\0\0\x01");
+    assert_eq!(jpeg(&marked), (3, false, Some(1)));
+    // Another program can use the same marker for something else.
+    let other = common::with_segment(gray, 0xee, b"Ducky\0\x01\0\x04\0\0\0\x32");
+    assert_eq!(jpeg(&other), (1, false, None));
+
+    let digits: Vec<u8> = LOSSLESS_JPEG
+        .bytes()
+        .filter(u8::is_ascii_hexdigit)
+        .collect();
+    let bytes: Vec<u8> = digits
+        .chunks(2)
+        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+        .collect();
+    assert_eq!(jpeg(&bytes), (3, true, Some(0)));
+    let picture = decode(&bytes, &Request::full()).unwrap();
+    for (x, y) in [(0, 0), (8, 0), (3, 5), (8, 5)] {
+        assert_eq!(at(&picture, x, y), [x as u8 * 28, y as u8 * 50, 40, 255]);
+    }
+
+    // A head with 2 and with 4 components. The pixels do not matter here.
+    for components in [2, 4_u8] {
+        let mut bytes = vec![
+            0xff,
+            0xd8,
+            0xff,
+            0xc0,
+            0,
+            8 + components * 3,
+            8,
+            0,
+            7,
+            0,
+            12,
+        ];
+        bytes.push(components);
+        bytes.extend((1..=components).flat_map(|number| [number, 0x11, 0]));
+        bytes.extend([0xff, 0xda, 0, 6 + components * 2, components]);
+        bytes.extend((1..=components).flat_map(|number| [number, 0]));
+        bytes.extend([0, 63, 0, 0xff, 0xd9]);
+        assert_eq!(jpeg(&bytes), (components, false, None));
+        let channels = if components == 2 {
+            Channels::Gray
+        } else {
+            Channels::Cmyk
+        };
+        assert_eq!(info(&bytes).channels, channels);
+    }
+    let png = encode(&common::picture(1, 1), ImageFormat::Png);
+    assert_eq!(info(&png).jpeg, None);
+}
 
 #[test]
 fn the_direction_turns_the_picture_upright() {

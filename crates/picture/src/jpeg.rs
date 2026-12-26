@@ -1,13 +1,13 @@
 use std::io::BufRead;
 
 use image::{DynamicImage, GrayAlphaImage, GrayImage, RgbImage, RgbaImage};
-use uturis_base::{Error, Gap, Instead, LimitKind, Limits, NotShown, Result, Source, Stop};
+use uturis_base::{Error, Instead, LimitKind, Limits, Result, Source, Stop};
 use zune_jpeg::zune_core::{colorspace::ColorSpace, options::DecoderOptions};
 use zune_jpeg::{ImageInfo, JpegDecoder, JpegScale, errors::DecodeErrors};
 
-use crate::info::{Channels, Direction, Info, Profile, Resolution};
+use crate::info::{Channels, Direction, Info, JpegInfo, Profile, Resolution};
 use crate::overlay::{Input, Overlay};
-use crate::pixels::{Decoded, check_result, check_whole, empty, gap, limit};
+use crate::pixels::{Decoded, Note, allow_gap, check_result, check_whole, filled, limit};
 use crate::{Format, Size, exif};
 
 const WORK_OVERHEAD: u64 = 8 * 1024 * 1024;
@@ -55,6 +55,11 @@ fn read_info(source: &mut Source<'_>, frames: u32, limits: &Limits) -> Result<In
         },
         bits: head.bits,
         profile: decoder.icc_profile().map(Profile::Icc),
+        jpeg: Some(JpegInfo {
+            components: head.components,
+            is_lossless: head.marker == 0xc3,
+            adobe_transform: scan.adobe_transform,
+        }),
     })
 }
 
@@ -69,28 +74,24 @@ pub(crate) fn decode(
     let mut source = Source::new(&mut *input, stop);
     let mut scan = Scan::default();
     let read = scan.read(&mut source, Until::End, most_work(limits));
-    let mut why = match source.settle(read) {
-        Ok(()) => None,
-        Err(error) => Some(gap(error, may_have_gaps)?),
-    };
+    let mut is_cut = false;
+    if let Err(error) = source.settle(read) {
+        allow_gap(error, may_have_gaps)?;
+        is_cut = true;
+    }
     drop(source);
     let head = scan.head()?;
 
     // Some programs forget the last marker. With it, the decoder can say whether all rows are there.
-    let end: &[u8] = if why.is_some() { &[0xff, 0xd9] } else { &[] };
+    let end: &[u8] = if is_cut { &[0xff, 0xd9] } else { &[] };
     let mut source = Source::new(Overlay::adding(&mut *input, end), stop);
     let (decoded, missing) = decode_with(&mut source, &scan, size, limits, true);
-    match (source.settle(decoded), why) {
-        (Ok(decoded), None) => return Ok(decoded),
-        (Ok(decoded), Some(why)) if missing == Some(0) => {
-            return Ok(with_note(decoded, missing, why));
-        }
+    match source.settle(decoded) {
+        Ok(decoded) if !is_cut => return Ok(decoded),
+        Ok(decoded) if missing == Some(0) => return Ok(with_note(decoded, missing)),
         // The passes that are there have a value for each pixel, but some passes can be missing.
-        (Ok(_), Some(_)) => {}
-        (Err(error), _) => {
-            let found = gap(error, may_have_gaps)?;
-            why.get_or_insert(found);
-        }
+        Ok(_) => {}
+        Err(error) => allow_gap(error, may_have_gaps)?,
     }
     if missing == Some(head.height.into()) {
         return Err(Error::damaged("no row of the JPEG can be read"));
@@ -99,14 +100,13 @@ pub(crate) fn decode(
     // The decoder now fills what it cannot read with gray.
     let mut source = Source::new(&mut *input, stop);
     let (decoded, _) = decode_with(&mut source, &scan, size, limits, false);
-    let decoded = source.settle(decoded)?;
-    Ok(with_note(decoded, missing, why.unwrap_or(Gap::Damaged)))
+    Ok(with_note(source.settle(decoded)?, missing))
 }
 
-fn with_note(mut decoded: Decoded, missing: Option<u32>, why: Gap) -> Decoded {
-    decoded.not_shown.push(NotShown::Rows {
+fn with_note(mut decoded: Decoded, missing: Option<u32>) -> Decoded {
+    decoded.notes.push(Note::Rows {
         missing,
-        why,
+        why: None,
         instead: Instead::Gray,
     });
     decoded
@@ -149,7 +149,7 @@ fn decode_rows(
     let height = u32::from(info.height);
     drop(info);
 
-    let mut output = empty(plan.packed as u64, limits, &stop)?;
+    let mut output = filled(0, plan.packed as u64, limits, &stop)?;
     let result = match plan.scale {
         Some(scale) => decoder.decode_scaled_into(scale, &mut output),
         None => decoder.decode_into(&mut output),
@@ -182,7 +182,7 @@ fn decode_rows(
     Ok(Decoded {
         image: image.ok_or_else(|| Error::damaged("the size of the JPEG is not possible"))?,
         direction,
-        not_shown: Vec::new(),
+        notes: Vec::new(),
     })
 }
 
@@ -345,6 +345,8 @@ struct Scan {
     initial_scan: Option<u8>,
     head: Option<Head>,
     resolution: Option<Resolution>,
+    /// The last byte of the mark of Adobe.
+    adobe_transform: Option<u8>,
 }
 
 /// The size and the kind of the picture.
@@ -418,6 +420,13 @@ impl Scan {
                     if marker == 0xe0 && length >= 12 && self.resolution.is_none() {
                         self.resolution = jfif_resolution(read_exact(reader)?);
                         length -= 12;
+                    }
+                    if marker == 0xee && length >= 12 {
+                        let mark: [u8; 12] = read_exact(reader)?;
+                        length -= 12;
+                        if mark.starts_with(b"Adobe") {
+                            self.adobe_transform = Some(mark[11]);
+                        }
                     }
                 }
                 // DHT, DAC, DQT, DNL, DRI and COM may sit between scans as well.
