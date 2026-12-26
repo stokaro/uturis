@@ -47,6 +47,7 @@ hayro has a callback that finds fonts which a PDF does not contain. It calls it 
 - `src/standard_font.rs`: an OpenType font that stands in is asked for characters and not for names of glyphs, and a symbol font for codes. If the PDF has no widths, those of the font are used. The glyphs of a font such as Helvetica Neue are not stretched to the widths of Helvetica. `SymbolMT` and the styles of Symbol are the standard font Symbol. `character_width` gives the widths of the standard fonts.
 - `src/outline.rs`: the box that a font has for missing characters is not drawn.
 - `src/program/mod.rs` keeps the answer with the font.
+- `src/program/substitutions.rs` is new here, and not in ArcForge. The auto-hinter of skrifa fits the edges of letters to the pixels. It reads the table of substitutions in a font, and nothing can stop it. A PDF of 90 KB with a few changed bytes kept it busy for 210 seconds. The new code counts the steps first. A font that needs more than 2²⁰ is drawn without the hinter. Of 1,936 fonts from Debian, the highest needs 50,231.
 
 ## Update the copies
 

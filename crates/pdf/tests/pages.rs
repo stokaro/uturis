@@ -50,12 +50,22 @@ fn each_page_is_drawn_and_bad_input_is_an_error() {
     }
 
     let error = |bytes: &[u8]| open(&Arc::new(bytes.to_vec()), &Fonts::none()).unwrap_err();
-    assert!(matches!(error(b"%PDF-1.4\ninvalid"), Error::Damaged { .. }));
+    assert!(matches!(
+        error(b"%PDF-1.4\ninvalid\n%%EOF"),
+        Error::Damaged { .. }
+    ));
+    assert!(matches!(error(b"%PDF-1.4\ninvalid"), Error::EndMissing));
+    // The cut is before the first page.
+    assert!(matches!(error(&bytes[..100]), Error::EndMissing));
     assert!(matches!(
         error(b"<p>There is no mark.</p>"),
         Error::UnknownFormat
     ));
     assert!(matches!(error(b""), Error::UnknownFormat));
+    // Some files have lost their mark, and are a PDF all the same.
+    let unmarked = Arc::new(bytes[9..].to_vec());
+    assert!(!is_pdf(&unmarked));
+    assert_eq!(open(&unmarked, &Fonts::none()).unwrap().pages(), 4);
 }
 
 #[test]

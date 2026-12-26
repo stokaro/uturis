@@ -76,13 +76,15 @@ impl PdfFile {
     ///
     /// # Errors
     ///
-    /// - [`Error::UnknownFormat`]: this is no PDF.
+    /// - [`Error::UnknownFormat`]: this is no PDF. The crate looks for the objects of one before it
+    ///   says so, also in a file without the mark at its start. [`is_pdf`] answers sooner.
     /// - [`Error::PasswordNeeded`]: the file is encrypted, and needs a password.
     /// - [`Error::NotSupported`]: the file is encrypted in a way that this build does not know. Without
     ///   the feature `encryption`, it knows none.
     /// - [`Error::NoSuchPage`] with a `count` of 0: the file has no pages.
     /// - [`Error::Limit`] with [`LimitKind::Frames`]: it has more pages than the caller allows, or more
     ///   than 10,000. The other kinds are in the [list of limits](crate#limits).
+    /// - [`Error::EndMissing`] if no page can be found, and the file has no mark at its end.
     /// - [`Error::Damaged`], [`Error::OutOfTime`] and [`Error::Stopped`].
     pub fn from_bytes<T: AsRef<[u8]> + Send + Sync + 'static>(
         bytes: Arc<T>,
@@ -92,9 +94,6 @@ impl PdfFile {
     ) -> Result<Self> {
         let data = PdfData::from(bytes);
         check_size(data.as_ref().len() as u64, limits)?;
-        if !is_pdf(data.as_ref()) {
-            return Err(Error::UnknownFormat);
-        }
         let pdf = load(data, stop)?;
         let most = u64::from(limits.frames).min(MAX_PAGES as u64);
         if pdf.pages().len() as u64 > most {
@@ -105,7 +104,11 @@ impl PdfFile {
             });
         }
         if pdf.pages().is_empty() {
-            return Err(Error::NoSuchPage { index: 0, count: 0 });
+            return Err(if pdf.is_repaired() {
+                unreadable(pdf.data(), "no page of the PDF can be found")
+            } else {
+                Error::NoSuchPage { index: 0, count: 0 }
+            });
         }
         Ok(Self {
             pdf,
@@ -188,7 +191,8 @@ fn check_size(size: u64, limits: &Limits) -> Result<()> {
 }
 
 fn load(data: PdfData, stop: &Stop) -> Result<Pdf> {
-    work::run(stop, || Pdf::new(data))?.map_err(|error| match error {
+    let bytes = data.clone();
+    work::run(stop, || Pdf::new(bytes))?.map_err(|error| match error {
         LoadPdfError::Decryption(DecryptionError::PasswordProtected) => Error::PasswordNeeded,
         LoadPdfError::Decryption(DecryptionError::UnsupportedAlgorithm) => {
             Error::not_supported("this encryption of a PDF")
@@ -196,8 +200,20 @@ fn load(data: PdfData, stop: &Stop) -> Result<Pdf> {
         LoadPdfError::Decryption(DecryptionError::InvalidEncryption) => {
             Error::damaged("the encryption of the PDF")
         }
-        LoadPdfError::Invalid => Error::damaged("the PDF has no objects that can be read"),
+        LoadPdfError::Invalid => unreadable(&data, "the PDF has no pages that can be read"),
     })
+}
+
+/// Why a file has no pages. One that is cut has no mark at its end. One wrong byte in a mark does no
+/// harm to a good file, so it is never the reason for this error.
+fn unreadable(data: &PdfData, what: &'static str) -> Error {
+    if !is_pdf(data.as_ref()) {
+        Error::UnknownFormat
+    } else if has_end(data.as_ref()) {
+        Error::damaged(what)
+    } else {
+        Error::EndMissing
+    }
 }
 
 /// How far from the start or the end of a file its mark can be. Some programs write other bytes

@@ -759,3 +759,70 @@ fn resolves(fonts: &Fonts, name: &str) -> bool {
     let data = resolver(fonts)(&query).unwrap().data;
     (*data).as_ref().len() > 200_000
 }
+
+/// Open Sans with this table in place of its own `GSUB`.
+fn open_sans_with_substitutions(table: &[u8]) -> Vec<u8> {
+    let mut font = OPEN_SANS.to_vec();
+    let count = usize::from(u16::from_be_bytes([font[4], font[5]]));
+    let mut records = (0..count).map(|index| 12 + index * 16);
+    let record = records
+        .find(|record| &font[*record..][..4] == b"GSUB")
+        .unwrap();
+    let place = font.len().next_multiple_of(4);
+    font.resize(place, 0);
+    font[record + 8..][..4].copy_from_slice(&(place as u32).to_be_bytes());
+    font[record + 12..][..4].copy_from_slice(&(table.len() as u32).to_be_bytes());
+    font.extend(table);
+    font
+}
+
+/// The numbers in a font lead to the same places many times, so a small table stands for billions of
+/// ligatures. Nothing can stop the auto-hinter while it looks at all of them.
+#[test]
+fn a_font_with_endless_substitutions_does_not_hold_up_the_page() {
+    let table = |tables: u16, sets: u16, ligatures: u16| {
+        let mut table = Vec::new();
+        let mut add = |numbers: &[u16]| {
+            table.extend(numbers.iter().flat_map(|number| number.to_be_bytes()));
+        };
+        let tag = |tag: &[u8; 4]| [0, 2].map(|at| u16::from_be_bytes([tag[at], tag[at + 1]]));
+        // The places of the scripts, the features and the lookups.
+        add(&[1, 0, 10, 30, 44]);
+        let [one, two] = tag(b"latn");
+        add(&[1, one, two, 8, 4, 0, 0, 0xffff, 1, 0]);
+        let [one, two] = tag(b"liga");
+        add(&[1, one, two, 8, 0, 1, 0]);
+        // One lookup with ligatures. All of its tables are the same one.
+        add(&[1, 4, 4, 0, tables]);
+        add(&vec![6 + 2 * tables; usize::from(tables)]);
+        // All sets of the table are the same one too, and all ligatures of the set.
+        let (set, end) = (6 + 2 * sets, 2 + 2 * ligatures);
+        add(&[1, set + end + 6, sets]);
+        add(&vec![set; usize::from(sets)]);
+        add(&[ligatures]);
+        add(&vec![end; usize::from(ligatures)]);
+        // The ligature of "f" and "i" is the glyph 5. The table is for the glyph 4.
+        add(&[5, 2, 6, 1, 1, 4]);
+        table
+    };
+    let page = |font: Vec<u8>| {
+        let descriptor = "<< /Type /FontDescriptor /FontName /Own /Flags 32 /FontFile2 6 0 R >>";
+        let font_file = stream("/Filter /FlateDecode", &common::deflated(&font));
+        page_with_operators(
+            "BT /F 40 Tf 10 200 Td (Text) Tj ET",
+            "/Font << /F << /Type /Font /Subtype /TrueType /BaseFont /Own /FontDescriptor 5 0 R \
+             /Encoding /WinAnsiEncoding >> >>",
+            &[descriptor.into(), font_file],
+        )
+    };
+    let started = std::time::Instant::now();
+    let good = render(page(open_sans_with_substitutions(&table(1, 1, 1))));
+    let bad = render(page(open_sans_with_substitutions(&table(
+        8000, 20_000, 6000,
+    ))));
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    // The text is there, and only its edges are not fitted to the pixels.
+    let dark = |page: &Pixels| page.as_bytes().iter().filter(|value| **value < 100).count();
+    assert!(dark(&good) > 1000);
+    assert!(dark(&bad).abs_diff(dark(&good)) < dark(&good) / 5);
+}
