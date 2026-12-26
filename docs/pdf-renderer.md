@@ -20,7 +20,7 @@ All four copies come from the published crates, which upstream made from its com
 
 hayro-interpret and hayro name hayro-syntax and hayro-font as dependencies. ArcForge replaced both with `[patch.crates-io]`. Such lines work only in the workspace of the program, so each program would need them too. Without them it would get the crates of upstream, which have no limits.
 
-A copy with a name of its own needs no such lines. The price is that hayro-interpret and hayro have to be here too, with their 360 and 100 KB, so that they can name the changed copies. Their source is the one of upstream, byte for byte. The libraries keep the names of upstream (`hayro_syntax` and so on), so nothing else has to change. CI builds a small program outside of this repository that names only `uturis-base`, `uturis-picture` and `uturis-pdf`.
+A copy with a name of its own needs no such lines. The price is that hayro-interpret and hayro have to be here too, with their 360 and 100 KB, so that they can name the changed copies. Their source is the one of upstream, byte for byte. hayro asks for kurbo 0.13.2 at least, because 0.13.1 never ends with a dash of negative length. A program that has the older version in its `Cargo.lock` gets the new one with it. The libraries keep the names of upstream (`hayro_syntax` and so on), so nothing else has to change. CI builds a small program outside of this repository that names only `uturis-base`, `uturis-picture` and `uturis-pdf`.
 
 The copies are not members of the workspace. They keep their own lints, and Clippy does not look at them. hayro-syntax has one `unsafe` line, which is upstream's. The other three forbid it.
 
@@ -59,7 +59,7 @@ Take a new release of all four together, because each one names the others.
    curl -L https://static.crates.io/crates/hayro-syntax/hayro-syntax-0.10.0.crate | tar -xz
    ```
 
-2. hayro and hayro-interpret: take the new files, and make the same changes in `Cargo.toml` as before. The start of each one names them. Then `diff -r` of `src` against the release has to be empty.
+2. hayro and hayro-interpret: take the new files, and make the same changes in `Cargo.toml` as before. They are the name, the names of the copies among the dependencies, no examples, and in hayro the lowest version of kurbo. Then `diff -r` of `src` against the release has to be empty.
 3. hayro-syntax and hayro-font: put the changes on top of the new release. `git merge-file` with the old release as the base does this file by file. Drop a change that upstream now has.
 4. Run upstream's own tests. Some need files that are not in the published crates. So put the copy into a clone of upstream at the same commit, in place of its folder, and run `cargo test` there: for hayro-syntax with and without `--features unsafe`.
 5. Run `cargo xtask check`, and draw a large number of files before and after. The test files of [hayro](https://github.com/LaurenzV/hayro/tree/main/tests) and [pdf.js](https://github.com/mozilla/pdf.js/tree/master/test/pdfs) are public. Look at each page that changes.

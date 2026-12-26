@@ -36,6 +36,25 @@ fn a_picture_that_cannot_be_decoded_is_named() {
     assert!(is_blank(&picture));
     assert_eq!(picture.not_shown, [NotShown::Images { count: 1 }]);
 
+    // The page is interpreted twice, and each place counts once. The estimate reads masks for a
+    // pattern itself if there are many of them.
+    let mask = stream(
+        "/Type /XObject /Subtype /Image /ImageMask true /Width 100 /Height 100 \
+         /BitsPerComponent 1 /Filter /DCTDecode",
+        b"invalid jpeg",
+    );
+    let pattern = stream(
+        "/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 9 9] /XStep 9 /YStep 9 \
+         /Resources << >>",
+        b"0 0 4 4 re f",
+    );
+    let masks = draw(&page_with_operators(
+        &("/Pattern cs /P scn ".to_owned() + &"q 90 0 0 90 0 0 cm /I Do Q ".repeat(40)),
+        "/XObject << /I 5 0 R >> /Pattern << /P 6 0 R >>",
+        &[mask, pattern],
+    ));
+    assert_eq!(masks.unwrap().not_shown, [NotShown::Images { count: 40 }]);
+
     let empty = draw(&page_with_operators("", "", &[])).unwrap();
     assert!(is_blank(&empty));
     assert_eq!(empty.not_shown, []);

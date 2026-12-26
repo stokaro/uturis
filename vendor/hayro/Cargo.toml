@@ -49,8 +49,9 @@ package = "uturis-hayro-interpret"
 path = "../hayro-interpret"
 default-features = false
 
+# Uturis: with 0.13.1, a line whose dashes have a negative length is never done.
 [dependencies.kurbo]
-version = "0.13.0"
+version = "0.13.2"
 
 [dependencies.pic-scale]
 version = "0.7.12"

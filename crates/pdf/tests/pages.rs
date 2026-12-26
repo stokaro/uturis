@@ -579,3 +579,41 @@ fn a_changed_or_cut_file_never_ends_the_program() {
     assert!(drawn > page.len() / 2, "{drawn} of {}", page.len() * 2);
     assert!(started.elapsed() < Duration::from_secs(120));
 }
+
+/// An older version of the library that draws lines never came to an end here.
+#[test]
+fn a_dash_can_have_a_negative_length() {
+    let page = page_with_operators(
+        "9 w [-3 2] 0 d 0 200 m 400 200 l S [-100 100.0001] 0 d 0 100 m 400 100 l S",
+        "",
+        &[],
+    );
+    let started = Instant::now();
+    assert!(draw(&page).is_ok());
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+/// Each pattern draws with the next one, and the renderer goes down 50 levels. A thread of a program
+/// can have a small stack, and a stack that is too small ends the whole program.
+#[test]
+fn patterns_inside_of_each_other_need_no_large_stack_of_the_caller() {
+    let patterns: Vec<_> = (6..70)
+        .map(|next| {
+            stream(
+                &format!(
+                    "/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 9 9] /XStep 9 /YStep 9 \
+                     /Resources << /Pattern << /P {next} 0 R >> >>"
+                ),
+                b"1 0 0 rg 0 0 4 4 re f /Pattern cs /P scn 4 4 5 5 re f",
+            )
+        })
+        .collect();
+    let page = page_with_operators(
+        "/Pattern cs /P scn 0 0 90 90 re f",
+        "/Pattern << /P 5 0 R >>",
+        &patterns,
+    );
+    let small = std::thread::Builder::new().stack_size(128 << 10);
+    let picture = small.spawn(move || draw(&page).unwrap()).unwrap();
+    assert!(!is_blank(&picture.join().unwrap()));
+}

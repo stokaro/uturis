@@ -750,6 +750,43 @@ fn a_program_can_bring_its_own_fonts() {
     assert!(matches!(error, Error::Damaged { .. }), "{error:?}");
 }
 
+/// A font of the program can have the same name as one of the computer.
+#[test]
+fn the_fonts_of_the_program_come_first() {
+    let size = |fonts: &Fonts| {
+        let query = FontQuery::Fallback(FallbackFontQuery {
+            post_script_name: Some("OpenSans".to_owned()),
+            ..Default::default()
+        });
+        let data = resolver(fonts)(&query).unwrap().data;
+        (*data).as_ref().len()
+    };
+    let computer = Fonts {
+        installed: Some(|| open_sans().given),
+        ..Fonts::none()
+    };
+    assert_eq!(size(&computer), OPEN_SANS.len());
+    let longer = [OPEN_SANS, &[0; 4]].concat();
+    let both = computer.with_font(longer).unwrap();
+    assert_eq!(size(&both), OPEN_SANS.len() + 4);
+}
+
+#[test]
+fn a_font_that_cannot_be_read_is_named() {
+    let font = |entries: &str| {
+        let page = page_with_operators(
+            "BT /F 40 Tf 10 200 Td (Text) Tj ET",
+            &format!("/Font << /F << /Type /Font {entries} >> >>"),
+            &[],
+        );
+        draw(&page).unwrap()
+    };
+    // A Type 0 font without a descendant. Another font shows the text.
+    let picture = font("/Subtype /Type0 /BaseFont /Own /Encoding /Identity-H");
+    assert_eq!(picture.not_shown, [NotShown::Fonts { count: 1 }]);
+    assert!(rgb(&picture) == rgb(&font("/Subtype /Type1 /BaseFont /Helvetica")));
+}
+
 /// Whether the font is not one of those in the crate, which are small.
 fn resolves(fonts: &Fonts, name: &str) -> bool {
     let query = FontQuery::Fallback(FallbackFontQuery {
