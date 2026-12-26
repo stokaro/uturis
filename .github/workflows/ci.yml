@@ -1,0 +1,70 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_INCREMENTAL: "0"
+
+# There is no cache, because there are no dependencies. When it is needed, only
+# main writes it, and pull requests only read it.
+jobs:
+  check:
+    name: check (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # The targets of ArcForge, on the same runners.
+        include:
+          - { target: x86_64-unknown-linux-gnu, runner: ubuntu-24.04 }
+          - { target: aarch64-unknown-linux-gnu, runner: ubuntu-24.04-arm }
+          # The programs for Intel run with Rosetta. The Intel runners are slow.
+          - { target: x86_64-apple-darwin, runner: macos-15 }
+          - { target: aarch64-apple-darwin, runner: macos-15 }
+          - { target: x86_64-pc-windows-msvc, runner: windows-2025 }
+          - { target: aarch64-pc-windows-msvc, runner: windows-11-arm }
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_BUILD_TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # rustup reads the version and the components from rust-toolchain.toml.
+      - run: rustup toolchain install
+      - run: rustup target add "$CARGO_BUILD_TARGET"
+      - run: cargo xtask check --no-licenses
+      # Other projects name a crate by the address of the repository and a commit.
+      - name: Build a program that is not in the repository
+        run: |
+          cargo new --quiet --vcs none "$RUNNER_TEMP/outside"
+          cp rust-toolchain.toml "$RUNNER_TEMP/outside"
+          cd "$RUNNER_TEMP/outside"
+          cargo add --git "https://github.com/$GITHUB_REPOSITORY" --rev "$COMMIT" uturis-base
+          echo 'use uturis_base as _; fn main() {}' > src/main.rs
+          cargo run
+        env:
+          COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  licenses:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # It has the version of cargo-deny that `cargo xtask help` names.
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5

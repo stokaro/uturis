@@ -1,0 +1,45 @@
+# The rules for dependencies. `cargo deny check` applies them.
+
+[graph]
+all-features = true
+# The systems of CI.
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-apple-darwin",
+    "aarch64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+    "aarch64-pc-windows-msvc",
+]
+
+# Uturis is under the MIT License. A new license in this list must allow
+# distribution inside an MIT program, so somebody has to read its text first.
+# GPL, LGPL and AGPL are never allowed. MPL-2.0 needs a decision of the owner.
+[licenses]
+allow = [
+    "0BSD",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "MIT",
+    # For fonts.
+    "OFL-1.1",
+    # For data.
+    "Unicode-3.0",
+    "Zlib",
+]
+# No dependency needs most of them yet.
+unused-allowed-license = "allow"
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+
+[advisories]
+unmaintained = "workspace"
