@@ -1,12 +1,25 @@
-//! The small types that all crates of Uturis share.
+//! The small types that all crates of Uturis share. It has no dependencies.
 //!
-//! There is nothing here yet. Planned are:
+//! - [`Stop`] ends work from another thread, or when its time is over.
+//! - [`Limits`] says how much a file may need.
+//! - [`Error`] says why there is no result, in kinds that a program can match.
+//! - [`NotShown`] says what a result does not show.
 //!
-//! - a way to stop the work from another thread
-//! - a time limit
-//! - the limits for pixels and memory that the caller gives
-//! - the kinds of errors
+//! # A program with `panic = "abort"`
+//!
+//! The planned crate `uturis-pdf` ends the work on a page by unwinding. A program that uses it
+//! cannot set `panic = "abort"`. The other crates do not need unwinding.
 //!
 //! The record [`docs/decisions/structure.md`][record] says how the crates belong together.
 //!
 //! [record]: https://github.com/stokaro/uturis/blob/main/docs/decisions/structure.md
+
+mod error;
+mod limits;
+mod not_shown;
+mod stop;
+
+pub use error::{Error, Result};
+pub use limits::{LimitKind, Limits};
+pub use not_shown::{Gap, NotShown};
+pub use stop::{Stop, StopReason};

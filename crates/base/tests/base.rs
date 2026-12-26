@@ -1,0 +1,193 @@
+use std::fmt;
+use std::io;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use uturis_base::{Error, Gap, LimitKind, Limits, NotShown, Stop, StopReason};
+
+const HOUR: Duration = Duration::from_secs(3600);
+
+#[test]
+fn a_stop_reaches_all_clones_in_other_threads() {
+    let stop = Stop::new();
+    let clone = stop.clone();
+    let worker = std::thread::spawn(move || {
+        while !clone.is_stopped() {
+            std::thread::yield_now();
+        }
+        clone.reason()
+    });
+    assert_eq!(stop.reason(), None);
+    assert!(stop.check().is_ok());
+    stop.stop();
+    assert_eq!(worker.join().unwrap(), Some(StopReason::Caller));
+    assert!(matches!(stop.check(), Err(Error::Stopped)));
+}
+
+#[test]
+fn the_flag_of_the_program_and_that_of_the_stop_are_one() {
+    let flag = Arc::new(AtomicBool::new(false));
+    let stop = Stop::from_flag(Arc::clone(&flag));
+    assert!(Arc::ptr_eq(&flag, &stop.flag()));
+    assert!(!stop.is_stopped());
+    flag.store(true, Ordering::Relaxed);
+    assert_eq!(stop.reason(), Some(StopReason::Caller));
+
+    let stop = Stop::new();
+    stop.stop();
+    assert!(stop.flag().load(Ordering::Relaxed));
+}
+
+#[test]
+fn the_time_and_the_caller_are_told_apart() {
+    let stop = Stop::new().with_time_limit(Duration::ZERO);
+    assert_eq!(stop.reason(), Some(StopReason::Time));
+    assert!(matches!(stop.check(), Err(Error::OutOfTime)));
+    // The flag of the caller stays as it is.
+    assert!(!stop.flag().load(Ordering::Relaxed));
+    stop.stop();
+    assert_eq!(stop.reason(), Some(StopReason::Caller));
+}
+
+#[test]
+fn the_earliest_deadline_counts_and_belongs_to_one_clone() {
+    let now = Instant::now();
+    for (first, second) in [(now, now + HOUR), (now + HOUR, now)] {
+        let stop = Stop::new().with_deadline(first).with_deadline(second);
+        assert_eq!(stop.deadline(), Some(now));
+        assert!(stop.is_stopped());
+    }
+    let document = Stop::new();
+    let page = document.clone().with_deadline(now);
+    assert!(page.is_stopped());
+    assert!(!document.is_stopped());
+    assert!(!document.clone().with_time_limit(HOUR).is_stopped());
+    let endless = document.with_time_limit(Duration::MAX);
+    assert_eq!(endless.deadline(), None);
+}
+
+#[test]
+fn the_callback_can_outlive_the_stop_and_move_to_a_thread() {
+    fn takes(check: impl Fn() -> bool + Send + Sync + 'static) -> impl Fn() -> bool {
+        check
+    }
+    let stop = Stop::new();
+    let check = takes(stop.callback());
+    assert!(!check());
+    stop.stop();
+    drop(stop);
+    assert!(check());
+    assert!(takes(
+        Stop::new().with_time_limit(Duration::ZERO).callback()
+    )());
+}
+
+/// The time of one check is far below that of a row of a picture. The limit here is loose, so that
+/// a slow machine passes.
+#[test]
+fn a_check_is_cheap() {
+    let stop = Stop::new().with_time_limit(HOUR);
+    let best = (0..5)
+        .map(|_| {
+            let started = Instant::now();
+            for _ in 0..10_000 {
+                assert!(!std::hint::black_box(&stop).is_stopped());
+            }
+            started.elapsed() / 10_000
+        })
+        .min()
+        .unwrap();
+    assert!(best < Duration::from_micros(5), "{best:?}");
+}
+
+#[test]
+fn the_usual_limits_are_those_of_the_decision_record() {
+    let limits = Limits::default();
+    assert_eq!(limits.input_bytes, 67_108_864);
+    assert_eq!(limits.pixels, 25_165_824);
+    assert_eq!(limits.decoder_bytes, 100_663_296);
+    assert_eq!(limits.longest_side, 16_384);
+}
+
+#[test]
+fn a_failed_read_gives_the_error_of_the_source_back() {
+    #[derive(Debug, PartialEq)]
+    struct ArchiveChanged(u32);
+    impl fmt::Display for ArchiveChanged {
+        fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(formatter, "the archive changed")
+        }
+    }
+    impl std::error::Error for ArchiveChanged {}
+
+    let error = Error::Read(io::Error::other(ArchiveChanged(7)));
+    assert_eq!(
+        error.to_string(),
+        "the file could not be read: the archive changed"
+    );
+    assert!(std::error::Error::source(&error).is_some());
+    let Error::Read(inner) = error else {
+        panic!("{error}");
+    };
+    let own = inner.into_inner().unwrap().downcast::<ArchiveChanged>();
+    assert_eq!(*own.unwrap(), ArchiveChanged(7));
+}
+
+#[test]
+fn errors_can_move_to_another_thread() {
+    fn check<T: Send + Sync + 'static>() {}
+    check::<Error>();
+    check::<Stop>();
+    check::<NotShown>();
+}
+
+#[test]
+fn the_texts_name_the_kind_and_the_numbers() {
+    let limit = |needed| Error::Limit {
+        kind: LimitKind::Pixels,
+        most: 100,
+        needed,
+    };
+    let texts = [
+        (
+            limit(Some(900)),
+            "a limit was reached: the file needs 900 pixels, and the limit is 100",
+        ),
+        (
+            limit(None),
+            "a limit was reached: the file needs more than 100 pixels",
+        ),
+        (Error::not_supported("JBIG"), "not supported: JBIG"),
+        (
+            Error::damaged(format!("row {}", 7)),
+            "the file is damaged: row 7",
+        ),
+        (Error::EndMissing, "the end of the file is missing"),
+        (Error::PasswordNeeded, "the file needs a password"),
+        (
+            Error::NoSuchPage { index: 3, count: 2 },
+            "there is no page 3: the file has 2, and the first one is 0",
+        ),
+    ];
+    for (error, text) in texts {
+        assert_eq!(error.to_string(), text);
+    }
+    let rows = |missing, why| NotShown::Rows { missing, why }.to_string();
+    assert_eq!(
+        rows(Some(3), Gap::EndMissing),
+        "3 rows are missing, because the file ends too early"
+    );
+    assert_eq!(
+        rows(Some(0), Gap::EndMissing),
+        "no row is missing, but the file ends too early"
+    );
+    assert_eq!(
+        rows(None, Gap::Damaged),
+        "a part of the picture is missing, because the file is damaged"
+    );
+    assert_eq!(
+        NotShown::Depth { bits: 16 }.to_string(),
+        "the colors have 16 bits for each channel, and only 8 are shown"
+    );
+}
