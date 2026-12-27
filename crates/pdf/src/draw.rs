@@ -150,7 +150,10 @@ pub(crate) fn draw(page: &Page<'_>, plan: &Plan, fonts: &FontResolverFn) -> Pict
     note(failed.images.load(Ordering::Relaxed), |count| {
         NotShown::Images { count }
     });
-    note(characters, |count| NotShown::Characters { count });
+    note(characters, |count| NotShown::Characters {
+        count,
+        known: Vec::new(),
+    });
     note(failed.fonts.load(Ordering::Relaxed), |count| {
         NotShown::Fonts { count }
     });

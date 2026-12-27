@@ -4,7 +4,7 @@ Issue: [#1](https://github.com/stokaro/uturis/issues/1). Date: 2026-12-26.
 
 The owner decided on this day: the code for viewing gets a repository of its own, it is public and under the MIT License, and it only shows files. Everything else on this page comes from a comparison of the code in [ArcForge](https://github.com/stokaro/arcforge) and [Depaper](https://github.com/stokaro/depaper). Another choice needs a changed record.
 
-`uturis-base`, `uturis-picture` and `uturis-pdf` exist. The second one has the code of ArcForge and the kinds of TIFF of Depaper, and the third one the renderer of ArcForge. HEIC ([#5](https://github.com/stokaro/uturis/issues/5)) and SVG ([#6](https://github.com/stokaro/uturis/issues/6)) are planned for it. The other crates are planned.
+`uturis-base`, `uturis-picture` and `uturis-pdf` exist. The second one has the code of ArcForge and the kinds of TIFF of Depaper, and the third one the renderer of ArcForge. It also draws SVG files, with the feature `svg`. HEIC ([#5](https://github.com/stokaro/uturis/issues/5)) is planned for it. The other crates are planned.
 
 ## The crates
 
@@ -36,7 +36,9 @@ The four large ones are enough for a viewer: each file becomes a picture, a PDF 
 
 **The pages of PDF files begin with hayro.** It draws only the contents of a page: no notes, no form fields, and no text that a program could select. Depaper keeps PDFium until both are compared with the same files ([#9](https://github.com/stokaro/uturis/issues/9)).
 
-**Stop.** The caller has a small value with a flag that threads share, and a time limit. Work on a PDF ends by unwinding, so a program with `panic = "abort"` cannot use `uturis-pdf`.
+**Stop.** The caller has a small value with a flag that threads share, and a time limit. Work on a PDF ends by unwinding, so a program with `panic = "abort"` cannot use `uturis-pdf`. The library for SVG cannot be stopped at all, so `uturis-picture` estimates its time and memory first and refuses a drawing that needs too much.
+
+**SVG is drawn with resvg,** version 0.51.0. It is under MIT or Apache-2.0, needs no changes here, and no browser. It has no HTML, no scripts, no movement and no fonts inside of a file. The result says so where a file has them. Its option to read pictures from a path is replaced, so that a drawing opens no other file. Pictures inside of a drawing go through the decoders and the limits of this crate. The library never sees the file of a stranger: the crate writes a new, plain one with what it knows. [How an SVG is drawn](../svg.md) has the reasons and the limits.
 
 **Before #10.** ArcForge runs this code in a thread, with the limits inside of it. Depaper has a child process of its own around it.
 
