@@ -486,6 +486,166 @@ fn a_jpeg_with_damage_in_its_first_rows_shows_the_others() {
     }
 }
 
+/// A JPEG of squares with 8 x 8 pixels, each of one color, and with a restart after each row of them.
+/// The encoder of `image` writes no files with four colors.
+fn squares(components: u8, columns: u16, rows: u16, adobe: Option<u8>) -> Vec<u8> {
+    let part = |marker: u8, content: &[u8]| {
+        let length = (content.len() as u16 + 2).to_be_bytes();
+        [&[0xff, marker], &length[..], content].concat()
+    };
+    let [high, low] = (rows * 8).to_be_bytes();
+    let [left, right] = (columns * 8).to_be_bytes();
+    let mut size = vec![8, high, low, left, right, components];
+    size.extend((1..=components).flat_map(|index| [index, 0x11, 0]));
+    let mut scan = vec![components];
+    scan.extend((1..=components).flat_map(|index| [index, 0]));
+    scan.extend([0, 63, 0]);
+    // Twelve codes with 4 bits for the lengths of the steps, and the code 0 for "no details".
+    let mut lengths = vec![0; 17];
+    lengths[4] = 12;
+    lengths.extend(0..12);
+    let mut details = vec![0; 18];
+    (details[0], details[1]) = (0x10, 1);
+    let mut file = vec![0xff, 0xd8];
+    if let Some(transform) = adobe {
+        let mark = [b"Adobe\0\x64\0\0\0\0".as_slice(), &[transform]].concat();
+        file.extend(part(0xee, &mark));
+    }
+    file.extend(part(0xdb, &[[0].as_slice(), &[8; 64]].concat()));
+    file.extend(part(0xc0, &size));
+    file.extend([part(0xc4, &lengths), part(0xc4, &details)].concat());
+    file.extend(part(0xdd, &columns.to_be_bytes()));
+    file.extend(part(0xda, &scan));
+    for row in 0..rows {
+        let mut bits = String::new();
+        let mut before = vec![0_i32; components.into()];
+        for column in 0..columns {
+            for (index, before) in before.iter_mut().enumerate() {
+                let color = i32::from(common::noise(
+                    u32::from(column) * 5 + index as u32,
+                    row.into(),
+                ));
+                // Far away from the color of an empty square.
+                let color = if color < 128 {
+                    color / 4
+                } else {
+                    255 - color / 8
+                } - 128;
+                let step = color - *before;
+                *before = color;
+                let length = (32 - step.unsigned_abs().leading_zeros()) as usize;
+                let number = if step < 0 {
+                    step + (1 << length) - 1
+                } else {
+                    step
+                };
+                bits += &format!("{length:04b}");
+                if length > 0 {
+                    bits += &format!("{number:0length$b}");
+                }
+                bits.push('0');
+            }
+        }
+        bits += &"1".repeat(bits.len().next_multiple_of(8) - bits.len());
+        for byte in bits.as_bytes().chunks(8) {
+            let byte = byte.iter().fold(0, |byte, bit| byte << 1 | (bit - b'0'));
+            file.push(byte);
+            if byte == 0xff {
+                file.push(0);
+            }
+        }
+        file.extend([0xff, 0xd0 + (row % 8) as u8]);
+    }
+    *file.last_mut().unwrap() = 0xd9;
+    file
+}
+
+/// The decoder leaves another color in an empty part of each of these.
+#[test]
+fn the_empty_rows_of_a_jpeg_are_known_in_all_colors() {
+    let kinds = [
+        ("gray", 1, None),
+        ("YCbCr", 3, None),
+        ("RGB", 3, Some(0)),
+        ("CMYK", 4, None),
+        ("CMYK of Adobe", 4, Some(0)),
+        ("YCCK of Adobe", 4, Some(2)),
+    ];
+    for (name, components, adobe) in kinds {
+        let height = 320;
+        let bytes = squares(components, 6, 40, adobe);
+        let whole = decode(&bytes, &Request::full()).unwrap();
+        assert_eq!(
+            (size(&whole), &whole.not_shown[..]),
+            ((48, height), &[][..]),
+            "{name}"
+        );
+        let differ = |picture: &Picture| {
+            let is_wrong = |y: &u32| (0..48).any(|x| at(picture, x, *y) != at(&whole, x, *y));
+            (0..height).filter(is_wrong).count() as u32
+        };
+        let data = *segments(&bytes).last().unwrap() + 8 + 2 * usize::from(components);
+        for part in [30, 50, 90] {
+            let cut = &bytes[..data + (bytes.len() - data) * part / 100];
+            let picture = decode(cut, &Request::full().with_gaps()).unwrap();
+            let missing = rows(&picture).unwrap().0.unwrap();
+            let wrong = differ(&picture);
+            let what = format!("{name} at {part}%: {wrong} {:?}", picture.not_shown);
+            assert!(
+                (missing - 8..=missing).contains(&at_least(&picture)),
+                "{what}"
+            );
+            // If only the last bits of a row are lost, the decoder does not see it.
+            assert!(
+                (at_least(&picture)..=missing + 8).contains(&wrong),
+                "{what}"
+            );
+        }
+        // Nothing is left behind the first bytes, or only the first rows are wrong.
+        let empty = [&bytes[..data + 3], &[0xff, 0xd9]].concat();
+        match decode(&empty, &Request::full().with_gaps()) {
+            Ok(picture) => assert!(at_least(&picture) >= height - 8, "{name}: {picture:?}"),
+            Err(error) => assert!(matches!(error, Error::Damaged { .. }), "{name}: {error:?}"),
+        }
+        let mut others_are_right = 0;
+        for bit in 0..64 {
+            let mut damaged = bytes.clone();
+            damaged[data + bit / 8] ^= 1 << (bit % 8);
+            if let Ok(picture) = decode(&damaged, &Request::full().with_gaps()) {
+                let wrong = differ(&picture);
+                assert!(at_least(&picture) <= wrong, "{name}: bit {bit}: {wrong}");
+                others_are_right += usize::from(wrong <= 24);
+            }
+        }
+        assert!(others_are_right > 32, "{name}: {others_are_right}");
+    }
+}
+
+/// The mark of Adobe says whether 0 is no ink or all of it.
+#[test]
+fn four_colors_with_a_lost_segment_are_an_error() {
+    let gaps = Request::full().with_gaps();
+    let bytes = squares(4, 6, 4, Some(0));
+    assert_eq!(&bytes[2..4], [0xff, 0xee]);
+    for (place, wrong) in [(2, 0x7f), (3, 0xae)] {
+        let mut damaged = bytes.clone();
+        damaged[place] = wrong;
+        // The format is known by the first three bytes, so another segment comes first.
+        let damaged = common::with_segment(damaged, 0xfe, b"a comment");
+        let error = decode(&damaged, &gaps).err();
+        assert!(matches!(error, Some(Error::Damaged { .. })), "{error:?}");
+        let info = open(&damaged).unwrap().info(0, &Stop::new());
+        assert!(matches!(info, Err(Error::Damaged { .. })), "{info:?}");
+    }
+    // The mark is there, and something else is lost.
+    let whole = decode(&bytes, &gaps).unwrap();
+    let mut other = bytes.clone();
+    other.splice(18..18, [1, 2, 3, 4, 5, 6]);
+    let picture = decode(&other, &gaps).unwrap();
+    assert_eq!(rows(&picture), Some((None, Gap::Damaged)));
+    assert!(picture.pixels == whole.pixels);
+}
+
 /// Otherwise the places could fill the memory.
 #[test]
 fn a_jpeg_with_bytes_at_too_many_places_is_refused() {

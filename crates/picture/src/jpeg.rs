@@ -118,23 +118,24 @@ pub(crate) fn decode(
     // The decoder now fills what it cannot read with gray.
     let overlay = Overlay::new(&mut *input, Default::default(), &[]).fill(&scan.filled);
     let mut source = Source::new(overlay, stop);
-    let (decoded, _) = decode_with(&mut source, &scan, size, limits, false);
+    let (decoded, empty) = decode_with(&mut source, &scan, size, limits, false);
     let decoded = source.settle(decoded)?;
     // After a mistake, all rows behind it can be right, or none is.
-    let gray = gray_rows(&decoded.image);
-    if gray == decoded.image.height() {
+    let empty = empty.map_or(0, |rest| rest.rows);
+    if empty == decoded.image.height() {
         return Err(nothing());
     }
-    let at_least = rest.map_or(0, |rest| rest.rows.min(gray));
+    let at_least = rest.map_or(0, |rest| rest.rows.min(empty));
     Ok(with_note(decoded, missing, at_least))
 }
 
-/// The rows at the end that have only the gray of the decoder for a part without data.
-fn gray_rows(image: &DynamicImage) -> u32 {
-    let row = image.width() as usize * usize::from(image.color().bytes_per_pixel());
-    let rows = image.as_bytes().rchunks_exact(row);
-    let gray = rows.take_while(|row| row.iter().all(|&byte| byte == 128));
-    gray.count() as u32
+/// The rows at the end that have only a color that the decoder gives for a part without data.
+fn empty_rows(output: &[u8], row: usize, colors: &[u8]) -> u32 {
+    let is_empty = |row: &&[u8]| {
+        let color = row[0];
+        colors.contains(&color) && row.iter().all(|&byte| byte == color)
+    };
+    output.rchunks_exact(row).take_while(is_empty).count() as u32
 }
 
 /// Whether all rows are there if the last two bytes are the last marker. In the middle of the data,
@@ -173,16 +174,17 @@ fn with_note(mut decoded: Decoded, missing: Option<u32>, at_least: u32) -> Decod
     decoded
 }
 
-/// The rows that are not decoded.
+/// The rows at the end that are not decoded.
 #[derive(Clone, Copy)]
 struct Rest {
     rows: u32,
-    /// Whether there was no more data. After another problem, a decoder that is not strict goes on,
-    /// and a part of these rows is there after all.
+    /// Whether a strict decoder found no more data there. After another problem, one that is not
+    /// strict goes on, and a part of these rows is there after all.
     is_end: bool,
 }
 
 /// `is_strict` makes an error of missing or damaged data. The rest is there if the decoder can tell.
+/// Without `is_strict`, it has the rows that are empty.
 fn decode_with(
     source: &mut Source<'_>,
     scan: &Scan,
@@ -219,6 +221,7 @@ fn decode_rows(
     decoder.set_options(decoder.options().jpeg_set_out_colorspace(output_color));
     let plan = Plan::new(&mut decoder, &info, scan, size, limits)?;
     let height = u32::from(info.height);
+    let components = info.components;
     drop(info);
 
     let mut output = filled(0, plan.packed as u64, limits, &stop)?;
@@ -237,10 +240,24 @@ fn decode_rows(
         }
         return Err(decode_error(error));
     }
-    *rest = has_one_pass.then_some(Rest {
-        rows: 0,
-        is_end: true,
-    });
+    if is_strict {
+        *rest = has_one_pass.then_some(Rest {
+            rows: 0,
+            is_end: true,
+        });
+    } else {
+        // Half of each color. If the decoder makes RGB out of four colors, an empty part can go
+        // through that too, and half of the light with half of the black is a quarter.
+        let colors: &[u8] = if components == 4 && output_color == ColorSpace::RGB {
+            &[128, 64]
+        } else {
+            &[128]
+        };
+        *rest = Some(Rest {
+            rows: empty_rows(&output, (output.len() / plan.height.max(1)).max(1), colors),
+            is_end: false,
+        });
+    }
     let direction = Direction::from_chunk(decoder.exif().map(Vec::as_slice));
     drop(decoder);
     let (width, height) = (plan.width as u32, plan.height as u32);
@@ -487,6 +504,12 @@ impl Scan {
                 "a JPEG with its height after the pixels",
             )),
             Head { width: 0, .. } => Err(Error::damaged("it has no pixels")),
+            // The mark of Adobe says which way around the values are. Without it, light can be dark.
+            Head { components: 4, .. } if self.has_lost_bytes && self.adobe_transform.is_none() => {
+                Err(Error::damaged(
+                    "nobody knows what the colors of the JPEG mean",
+                ))
+            }
             head => Ok(head),
         }
     }
