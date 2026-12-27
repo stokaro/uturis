@@ -548,16 +548,17 @@ impl<'a, 'r> Pen<'a, 'r> {
                     let turns = ((angle - seen) / std::f64::consts::TAU).round();
                     (seen + turns * std::f64::consts::TAU).to_degrees()
                 };
-                let (start, end) = (on_ellipse(n[2]), on_ellipse(n[2] + n[3]));
+                // Keep one full turn and the remainder. The latter sets the
+                // starting point of the next segment.
+                let turn = if n[3].abs() > 360.0 {
+                    360.0_f64.copysign(n[3]) + n[3] % 360.0
+                } else {
+                    n[3]
+                };
+                let (start, end) = (on_ellipse(n[2]), on_ellipse(n[2] + turn));
                 let from = start.to_radians();
                 let middle = self.at - Vec2::new(radii.x * from.cos(), radii.y * from.sin());
-                self.arc(
-                    middle,
-                    radii,
-                    start,
-                    (end - start).clamp(-360.0, 360.0),
-                    false,
-                );
+                self.arc(middle, radii, start, end - start, false);
             }
             _ => {}
         }
@@ -622,6 +623,7 @@ mod tests {
         };
         for turn in [-360, 360] {
             assert_eq!(arc(turn * 5), arc(turn));
+            assert_eq!(arc(turn * 5 + turn / 4), arc(turn + turn / 4));
         }
     }
 
