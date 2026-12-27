@@ -370,7 +370,11 @@ fn a_reference_that_leads_nowhere_changes_nothing() {
     }
     // Browsers draw a marker only on a line, a path, and the two forms with points.
     let marker = "<marker id='a'><circle r='9'/></marker>";
-    for form in [RECT, "<circle cx='50' cy='50' r='40'/>"] {
+    for form in [
+        RECT,
+        "<ellipse cx='50' cy='50' rx='35' ry='20'/>",
+        "<circle cx='50' cy='50' r='40'/>",
+    ] {
         let marked = format!("{marker}<g style='marker:url(#a)'>{form}</g>");
         check(&[(&marked, form, 0)]);
     }
@@ -386,6 +390,8 @@ fn a_reference_that_leads_nowhere_changes_nothing() {
 /// An address can write a letter as a number.
 #[test]
 fn a_name_can_have_other_letters() {
+    let linked = format!("<defs><g id='ä'>{RECT}</g></defs><use href='#%C3%A4'/>");
+    check(&[(&linked, RECT, 0)]);
     let gradient = "<linearGradient id='ä b'><stop stop-color='red'/></linearGradient>";
     for name in ["ä b", "%C3%A4%20b", "%c3%a4 b"] {
         let rect = rect(&format!("fill=\"url('#{name}')\""));

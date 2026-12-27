@@ -1198,3 +1198,29 @@ fn an_empty_missing_glyph_still_gives_a_note() {
         );
     }
 }
+
+#[test]
+fn all_missing_letters_are_reported_and_the_others_are_drawn() {
+    let text = square("<text y='40' font-family='inherit'>猫犬鳥猫a&#xF39;</text>");
+    let drawing = open_with(
+        &text,
+        |wanted| {
+            assert!(wanted.families.is_empty());
+            open_sans()
+        },
+        &Limits::default(),
+    )
+    .unwrap();
+    assert_eq!(drawing.text(), "猫犬鳥猫a\u{f39}");
+    assert_eq!(
+        drawing.not_shown(),
+        [NotShown::Characters {
+            count: 5,
+            known: vec!['\u{f39}', '犬', '猫', '鳥'],
+        }]
+    );
+    let picture = drawing
+        .draw(&DrawRequest::with_longest_side(100), &Stop::new())
+        .unwrap();
+    assert!(painted(&picture) > 0);
+}

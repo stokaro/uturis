@@ -49,3 +49,33 @@ impl<'a> Work<'a> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use uturis_base::{Error, LimitKind};
+
+    #[test]
+    fn cancellation_is_checked_again_during_work() {
+        let stop = Stop::new();
+        let mut work = Work::new(&stop);
+        work.pay(1).unwrap();
+        stop.stop();
+        assert!(matches!(work.pay(Work::BETWEEN_LOOKS), Err(Error::Stopped)));
+    }
+
+    #[test]
+    fn retained_bytes_and_processing_share_one_allowance() {
+        let stop = Stop::new();
+        let mut work = Work::new(&stop);
+        work.pay(Work::ALL - 5).unwrap();
+        work.keep(1).unwrap();
+        assert!(matches!(
+            work.pay(1),
+            Err(Error::Limit {
+                kind: LimitKind::WorkTime,
+                ..
+            })
+        ));
+    }
+}
