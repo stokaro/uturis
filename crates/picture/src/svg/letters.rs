@@ -91,26 +91,40 @@ impl Letters {
         if self.has_no_font.load(Relaxed) {
             missing.letters.clone_from(all);
         }
-        self.walk(tree.root(), &mut missing);
+        // An empty .notdef outline can make an entire text disappear from
+        // the tree. A character absent from the font map may still be part
+        // of a shaped glyph, for example a combining accent.
+        let mut unseen: BTreeSet<_> = all
+            .iter()
+            .copied()
+            .filter(|&c| has_form(c) && !self.first.contains_key(&c))
+            .collect();
+        self.walk(tree.root(), &mut missing, &mut unseen);
+        missing.letters.extend(unseen);
         missing
     }
 
-    fn walk(&self, group: &Group, missing: &mut Missing) {
+    fn walk(&self, group: &Group, missing: &mut Missing, unseen: &mut BTreeSet<char>) {
         for node in group.children() {
             match node {
-                Node::Group(group) => self.walk(group, missing),
-                Node::Text(text) => self.look(text, missing),
+                Node::Group(group) => self.walk(group, missing, unseen),
+                Node::Text(text) => self.look(text, missing, unseen),
                 Node::Path(_) | Node::Image(_) => {}
             }
-            node.subroots(|root| self.walk(root, missing));
+            node.subroots(|root| self.walk(root, missing, unseen));
         }
     }
 
-    fn look(&self, text: &Text, missing: &mut Missing) {
+    fn look(&self, text: &Text, missing: &mut Missing, unseen: &mut BTreeSet<char>) {
         let spans = text.layouted().iter();
         let mut fonts = HashSet::new();
         for glyph in spans.flat_map(|span| &span.positioned_glyphs) {
             fonts.insert(glyph.font);
+            if !unseen.is_empty() {
+                for c in glyph.text.chars() {
+                    unseen.remove(&c);
+                }
+            }
             // The number of the sign that stands for a missing one.
             if glyph.id.0 != 0 {
                 continue;

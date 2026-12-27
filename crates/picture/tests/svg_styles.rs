@@ -237,6 +237,8 @@ fn what_looks_different_has_a_note() {
         (&rect("fill='red' style='clip-path:circle(9px)'"), RECT, 1),
         (&rect("fill='red' style='rotate:45deg'"), RECT, 1),
         (&rect("fill='red' style='all:revert-layer'"), RECT, 1),
+        (&rect("fill='red' style='all:initial'"), RECT, 1),
+        (&rect("fill='red' style='all:unset'"), RECT, 1),
         (
             &rect("fill='red' style='backdrop-filter:blur(5px)'"),
             RECT,

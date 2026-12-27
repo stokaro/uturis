@@ -197,6 +197,9 @@ pub fn property_of(name: &str) -> Option<&'static Property> {
 
 /// Whether a person can miss this property, although nothing here knows it.
 pub fn is_missed(name: &str, value: &str, is_attribute: bool) -> bool {
+    if !is_attribute && name == "all" {
+        return !value.is_empty();
+    }
     // As an attribute, `rotate` is for the letters of a text, and `scale` for a filter.
     let is_known = !is_attribute || matches!(name, "clip" | "vector-effect");
     is_known
