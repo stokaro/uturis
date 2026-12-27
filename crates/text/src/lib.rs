@@ -163,3 +163,6 @@ pub fn preview(mut input: impl Read, ext: &str, limits: &Limits, stop: &Stop) ->
     stop.check()?;
     Ok(out)
 }
+
+#[cfg(feature = "formatted")]
+pub mod formatted;
