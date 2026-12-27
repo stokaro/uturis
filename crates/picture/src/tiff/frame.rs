@@ -358,7 +358,12 @@ impl<'a, 's: 'a> FrameFile<'a, 's> {
         {
             let part = &self.parts[open.part];
             let left = part.whole.saturating_sub(open.at - part.start);
-            io::copy(&mut open.pixels.take(left + 1), &mut io::sink())?;
+            // A damaged stream can produce extra pixels before reaching the checksum.
+            // Some Deflate backends report that error only on the next read. Never
+            // drain an unbounded stream to find it. The full tile or strip includes padding.
+            if io::copy(&mut open.pixels.take(left + 1), &mut io::sink())? > left {
+                return Err(ErrorKind::InvalidData.into());
+            }
         }
         Ok(())
     }

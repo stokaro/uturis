@@ -265,6 +265,19 @@ fn differences_are_added_for_each_value_of_a_pixel() {
     }
 }
 
+#[test]
+fn deflate_can_pad_a_strip_but_cannot_add_more_rows() {
+    let image = |rows: usize| {
+        let data = deflate(&vec![72; rows * 64]);
+        let strip = [(259, 8), (278, 64), (279, data.len() as u32)];
+        let entries = [GRAY.as_slice(), &strip].concat();
+        read(&file(64, 5, &entries, &data))
+    };
+    assert!(image(5).is_ok());
+    assert!(image(64).is_ok());
+    assert!(matches!(image(65), Err(Error::Damaged { .. })));
+}
+
 /// The checksum of Deflate stands behind all pixels, also behind those outside of the picture.
 #[test]
 fn a_wrong_byte_in_deflate_is_never_silent() {
