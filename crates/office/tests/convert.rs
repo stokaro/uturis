@@ -221,3 +221,19 @@ fn declared_xml_sizes_are_checked_before_layout() {
         ));
     }
 }
+
+#[test]
+fn a_duplicate_part_excluded_from_comparison_is_reported() {
+    let stop = Stop::new();
+    let mut directory = Directory(office::docx().parts);
+    let bytes = office::pack(&directory.0);
+    directory.0.push(("word/document.xml".into(), Vec::new()));
+    let parts = package::Package::open(&directory, package::Budget::default(), &stop).unwrap();
+    assert_eq!(parts.skipped().duplicate, 1);
+    let input = Input::new(&bytes, &Limits::default(), &stop)
+        .unwrap()
+        .with_parts(&parts);
+    let result = convert(input, Kind::Docx).unwrap();
+    assert!(result.pdfs[0].starts_with(b"%PDF-"));
+    assert!(result.missing.contains(&Missing::NotCompared));
+}

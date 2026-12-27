@@ -315,10 +315,13 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// The file is damaged, is no file of this kind, is too old, or needs a
 /// password.
 pub fn convert(file: crate::Input<'_>, kind: Kind) -> Result<Converted> {
+    let incomplete = std::cell::Cell::new(false);
     if let Some(package) = file.package {
         package.check_xml(file.stop).map_err(Error::Package)?;
+        // An ambiguous name never reaches the comparison reader.
+        let skipped = package.skipped();
+        incomplete.set(skipped.duplicate != 0 || skipped.invalid != 0);
     }
-    let incomplete = std::cell::Cell::new(false);
     let mut result = Input {
         incomplete: Some(&incomplete),
         ..file
