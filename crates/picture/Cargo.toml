@@ -19,8 +19,11 @@ tiff-lzma = ["dep:lzma-rust2"]
 tiff-zstd = ["dep:ruzstd"]
 # Draws SVG files. `resvg` and the fonts make a program larger, so it is off.
 svg = ["dep:data-url", "dep:fontdb", "dep:resvg", "dep:svgtypes"]
+heic = ["dep:craft-heif", "dep:heic-rs"]
 
 [dependencies]
+craft-heif = { git = "https://github.com/storytold/craft-libs", rev = "c09cc994ba803972cbf7ae7f0c911035a6f43ce4", optional = true }
+heic-rs = { version = "=0.1.4", default-features = false, features = ["std"], optional = true }
 uturis-base = { path = "../base" }
 # It counts the frames of a GIF without decoding them. The version is the one of `image`.
 gif = { version = "0.14.2", default-features = false, features = ["std"] }

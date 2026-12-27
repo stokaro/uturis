@@ -54,3 +54,12 @@ up to a separate byte limit. The caller chooses how to decode and draw it.
 `FormattedDocument::pages` prints the plain text in Courier with a page cap.
 It reports substitutions for characters outside printable ASCII and uses
 alternative text for pictures. Use the blocks for a styled, multilingual view.
+
+### HEIC pictures
+
+Enable `uturis-picture/heic` to read HEIC still pictures. Otherwise the reader
+recognizes them and returns `NotSupported`. HEVC patents may apply. The licenses
+do not settle patent rights. Each distributor must decide whether to enable it.
+Keep [the decoder notice](crates/picture/HEIC-NOTICE). Some camera files with
+4:2:2 or 4:4:4 colors are unsupported. Small requests try the embedded thumbnail.
+The decoder takes a whole input and checks for cancellation between calls.
