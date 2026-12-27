@@ -14,6 +14,9 @@ pub enum NotShown {
         /// How many, if the decoder can tell. They are rows of the file, before it is turned or
         /// made smaller. With 0, only something after the last row is wrong.
         missing: Option<u32>,
+        /// So many are missing for sure. This is the same number if `missing` is known. Without it,
+        /// this can be 0, and rows that the result shows can be wrong.
+        at_least: u32,
         why: Gap,
         /// What the result has at their place.
         instead: Instead,
@@ -68,6 +71,7 @@ impl fmt::Display for NotShown {
         match self {
             Self::Rows {
                 missing,
+                at_least,
                 why,
                 instead,
             } => {
@@ -75,11 +79,13 @@ impl fmt::Display for NotShown {
                     Gap::EndMissing => "the file ends too early",
                     Gap::Damaged => "the file is damaged",
                 };
-                match missing {
-                    Some(0) => return write!(formatter, "no row is missing, but {why}"),
-                    Some(1) => formatter.write_str("1 row is missing")?,
-                    Some(rows) => write!(formatter, "{rows} rows are missing")?,
-                    None => formatter.write_str("a part of the picture can be missing")?,
+                match (missing, at_least) {
+                    (Some(0), _) => return write!(formatter, "no row is missing, but {why}"),
+                    (Some(1), _) => formatter.write_str("1 row is missing")?,
+                    (Some(rows), _) => write!(formatter, "{rows} rows are missing")?,
+                    (None, 0) => formatter.write_str("a part of the picture can be missing")?,
+                    (None, 1) => formatter.write_str("at least 1 row is missing")?,
+                    (None, rows) => write!(formatter, "at least {rows} rows are missing")?,
                 }
                 let instead = match instead {
                     Instead::RowAbove => "the row above",

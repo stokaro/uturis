@@ -21,10 +21,18 @@ pub(crate) struct Decoded {
 impl Decoded {
     /// After damage, rows that were decoded before it was noticed can be wrong too. So nobody knows
     /// how many are missing. A strip or tile of a TIFF is there or not, and its rows can be counted.
-    pub fn forget_counts(&mut self) {
+    ///
+    /// A decoder that `goes_on` after the damage shows rows behind it as well.
+    pub fn forget_counts(&mut self, goes_on: bool) {
         for note in &mut self.notes {
-            if let Note::Rows { missing, .. } = note {
+            if let Note::Rows {
+                missing, at_least, ..
+            } = note
+            {
                 *missing = None;
+                if goes_on {
+                    *at_least = 0;
+                }
             }
         }
     }
@@ -35,6 +43,7 @@ impl Decoded {
 pub(crate) enum Note {
     Rows {
         missing: Option<u32>,
+        at_least: u32,
         /// `None` if the reader cannot tell. The end of the file says it then.
         why: Option<Gap>,
         instead: Instead,
@@ -45,6 +54,16 @@ pub(crate) enum Note {
 }
 
 impl Note {
+    /// For a reader that knows how many rows are missing.
+    pub fn rows(missing: u32, why: Option<Gap>, instead: Instead) -> Self {
+        Self::Rows {
+            missing: Some(missing),
+            at_least: missing,
+            why,
+            instead,
+        }
+    }
+
     pub fn needs_reason(&self) -> bool {
         matches!(self, Self::Rows { why: None, .. })
     }
@@ -53,10 +72,12 @@ impl Note {
         match self {
             Self::Rows {
                 missing,
+                at_least,
                 why,
                 instead,
             } => NotShown::Rows {
                 missing,
+                at_least,
                 why: why.unwrap_or(reason),
                 instead,
             },

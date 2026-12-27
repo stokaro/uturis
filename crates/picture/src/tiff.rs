@@ -642,21 +642,14 @@ fn lost_lines(facts: &Facts, height: u32, may_have_gaps: bool) -> Result<Vec<Not
     }
     let mut notes = Vec::new();
     if spoiled > 0 {
-        notes.push(Note::Rows {
-            missing: Some(spoiled),
-            why: Some(Gap::Damaged),
-            instead: Instead::RowAbove,
-        });
+        notes.push(Note::rows(spoiled, Some(Gap::Damaged), Instead::RowAbove));
     }
     if missing > 0 {
-        notes.push(Note::Rows {
-            missing: Some(missing),
-            why: None,
-            instead: match facts.is_inverted {
-                true => Instead::Black,
-                false => Instead::White,
-            },
-        });
+        let instead = match facts.is_inverted {
+            true => Instead::Black,
+            false => Instead::White,
+        };
+        notes.push(Note::rows(missing, None, instead));
     }
     if !notes.is_empty() {
         allow_gap(Error::damaged("some of its lines are lost"), may_have_gaps)?;
@@ -801,11 +794,7 @@ impl Lost {
         if !self.has_any {
             return Err(Error::damaged("no strip or tile of the TIFF can be read"));
         }
-        Ok(Some(Note::Rows {
-            missing: Some(self.rows),
-            why: None,
-            instead,
-        }))
+        Ok(Some(Note::rows(self.rows, None, instead)))
     }
 }
 
@@ -1192,10 +1181,11 @@ mod tests {
             [
                 Note::Rows {
                     missing,
+                    at_least,
                     why: None,
                     instead: Instead::White,
                 },
-            ] => missing,
+            ] if missing == Some(at_least) => missing,
             _ => panic!("{:?}", decoded.notes),
         };
         assert_eq!(rows(&decoded), Some(8));
