@@ -87,6 +87,7 @@ enum Condition<'a> {
     Only,
     Root,
     Not(Vec<Part<'a>>),
+    Where(Vec<Part<'a>>),
     Any(Vec<Part<'a>>),
     /// `:hover` and others that a picture never has.
     Never,
@@ -149,6 +150,7 @@ pub fn declarations<'a>(text: &'a str, work: &mut Work) -> Result<Vec<Declaratio
             }
             _ => (value, false),
         };
+        work.pay(500)?;
         found.push(Declaration {
             name: name.trim_ascii(),
             value,
@@ -209,7 +211,10 @@ impl<'a> Sheet<'a> {
                 Some(false) => {}
                 None => self.missed.parts += 1,
             },
-            "layer" if level < DEEPEST => self.block(block, level + 1, work)?,
+            "layer" if level < DEEPEST => {
+                self.missed.parts += 1;
+                self.block(block, level + 1, work)?;
+            }
             "font-face" => {
                 let source = block
                     .find("url(")
@@ -230,7 +235,10 @@ impl<'a> Sheet<'a> {
     }
 
     fn rule(&mut self, selectors: &'a str, block: &'a str, work: &mut Work) -> Result<()> {
-        work.pay(selectors.len())?;
+        work.pay(selectors.len().saturating_mul(300))?;
+        if end_of(block, "{").is_some() {
+            self.missed.parts += 1;
+        }
         let declarations: Rc<[_]> = declarations(block, work)?.into();
         if declarations.is_empty() {
             return Ok(());
@@ -238,6 +246,7 @@ impl<'a> Sheet<'a> {
         let mut rest = selectors;
         loop {
             let end = end_of(rest, ",");
+            work.pay(2_000)?;
             let selector = &rest[..end.unwrap_or(rest.len())];
             match Selector::read(selector.trim_ascii(), work)? {
                 Some(selector) => {
@@ -347,6 +356,7 @@ impl<'a> Selector<'a> {
         let mut rest = text;
         let mut place = Place::AnyParent;
         loop {
+            work.pay(500)?;
             let Some((part, after)) = Part::read(rest, 0) else {
                 return Ok(None);
             };
@@ -484,6 +494,7 @@ impl<'a> Part<'a> {
         weight[2] += u32::from(self.element.is_some());
         for condition in &self.conditions {
             match condition {
+                Condition::Where(_) => {}
                 Condition::Id(_) => weight[0] += 1,
                 Condition::Not(parts) | Condition::Any(parts) => {
                     let heaviest = parts.iter().map(|part| {
@@ -544,12 +555,12 @@ impl<'a> Part<'a> {
                 }
                 Condition::Only => elements.children_of(element.parent) == 1,
                 Condition::Root => element.parent.is_none(),
-                Condition::Not(parts) | Condition::Any(parts) => {
+                Condition::Not(parts) | Condition::Any(parts) | Condition::Where(parts) => {
                     let mut has_one = false;
                     for part in parts {
                         has_one |= part.fits(elements, at, work)?;
                     }
-                    has_one == matches!(condition, Condition::Any(_))
+                    has_one == matches!(condition, Condition::Any(_) | Condition::Where(_))
                 }
                 Condition::Never => false,
             };
@@ -623,7 +634,8 @@ impl<'a> Condition<'a> {
                 child(every, first, name == "nth-last-child")
             }
             ("not", Some(inside)) => Self::Not(parts(inside, level)?),
-            ("is" | "where", Some(inside)) => Self::Any(parts(inside, level)?),
+            ("where", Some(inside)) => Self::Where(parts(inside, level)?),
+            ("is", Some(inside)) => Self::Any(parts(inside, level)?),
             (
                 "hover" | "focus" | "focus-within" | "focus-visible" | "active" | "visited"
                 | "target" | "checked" | "disabled" | "before" | "after" | "first-line"

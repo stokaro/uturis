@@ -10,6 +10,7 @@ use uturis_base::Result;
 
 use super::elements::DEEPEST;
 use super::plain::{Child, New, Plain};
+use super::work::Work;
 use super::{MOST_STEPS, numbers, too_deep, too_large, too_long};
 
 /// The steps, see [`MOST_STEPS`]. The numbers come from measurements. The library also needs about
@@ -75,8 +76,25 @@ impl Spread {
 
 /// An error if the library would need too long to read this drawing. Also removes each reference that
 /// leads back to where it is, because the library follows some of them to its deepest level.
-pub fn check(plain: &mut Plain) -> Result<()> {
+pub fn check(plain: &mut Plain, work: &mut Work) -> Result<()> {
+    // A marker can import a pattern through the paint of its host. The
+    // same marker then has a different cost at every use.
+    let mut context = false;
+    let mut linked_paint = false;
+    for element in &plain.elements {
+        work.pay(100)?;
+        for (name, value) in &element.attributes {
+            if matches!(*name, "fill" | "stroke") {
+                context |= matches!(value.as_str(), "context-fill" | "context-stroke");
+                linked_paint |= value.starts_with("url(");
+            }
+        }
+    }
+    if context && linked_paint {
+        return Err(too_long(None));
+    }
     let mut scale = Scale {
+        work,
         elements: &plain.elements,
         known: vec![Known::New; plain.elements.len()],
         circles: Vec::new(),
@@ -109,6 +127,7 @@ enum Known {
 }
 
 struct Scale<'a> {
+    work: &'a mut Work,
     elements: &'a [New],
     known: Vec<Known>,
     /// An element, and the one that it refers to, although it is a part of that.
@@ -137,7 +156,12 @@ impl Scale<'_> {
         if level > DEEPEST {
             return Err(too_deep());
         }
-        self.known[index] = Known::Open;
+        self.work.pay(200)?;
+        match self.known[index] {
+            Known::Done(weight) => return Ok(weight),
+            Known::Open => return Err(too_deep()),
+            Known::New => self.known[index] = Known::Open,
+        }
         let element = &self.elements[index];
         let is_small = matches!(element.name, "stop") || element.name.starts_with("fe");
         let mut weight = Weight {
@@ -147,6 +171,7 @@ impl Scale<'_> {
         };
         if matches!(element.name, "circle" | "ellipse" | "rect") {
             weight.steps += 16.0 * CURVE;
+            weight.points += 16.0;
         }
         // The values that each element inside can read again.
         let mut letters = 0;
@@ -154,7 +179,7 @@ impl Scale<'_> {
             match *name {
                 "d" | "path" => {
                     let path = numbers::path(value).ok_or_else(too_large)?;
-                    weight.points += path.points;
+                    weight.points += path.points + path.curves;
                     weight.steps += path.curves * CURVE + value.len() as f64 * LETTER_OF_A_PATH;
                 }
                 "points" => {
@@ -178,7 +203,7 @@ impl Scale<'_> {
                 }
                 Child::Element(child) => {
                     let is_store = is_store(self.elements[*child].name);
-                    if is_store || matches!(self.known[*child], Known::Done(_)) {
+                    if is_store {
                         // It is drawn only where another element refers to it.
                         continue;
                     }
@@ -218,6 +243,8 @@ impl Scale<'_> {
         let mut links: Vec<_> = element.links.iter().map(|link| (index, *link)).collect();
         while let Some(parent) = around {
             let element = &self.elements[parent];
+            self.work
+                .pay(100 + 50 * element.attributes.len() + 200 * element.links.len())?;
             let letters: usize = element
                 .attributes
                 .iter()
@@ -234,6 +261,7 @@ impl Scale<'_> {
             around = element.parent;
         }
         for (from, (spread, target)) in links {
+            self.work.pay(200)?;
             let Some(target) = self.target(from, target, level)? else {
                 continue;
             };

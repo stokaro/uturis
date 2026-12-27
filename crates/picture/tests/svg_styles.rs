@@ -127,7 +127,9 @@ fn rules_of_a_style_sheet_find_their_elements() {
             true,
             0,
         ),
-        ("@layer a{rect{fill:red}}", true, 0),
+        ("@layer a{rect{fill:red}}", true, 1),
+        ("rect{fill:red}:where(#a){fill:blue}", true, 0),
+        ("rect{fill:red; & path{fill:blue}}", true, 1),
         ("rect{fill:red} @charset 'a';", true, 0),
         // These say that something can look different.
         ("rect:has(a){fill:red}", false, 1),
@@ -309,4 +311,54 @@ fn words_that_look_like_numbers_do_no_harm() {
         check(&[(&rect(&format!("fill='red' {attributes}")), RECT, 0)]);
     }
     assert!(draw(&square(&rect("x='99999999999999'")), 100).is_err());
+}
+
+#[test]
+fn styles_and_local_links_use_the_right_fallback() {
+    check(&[
+        (
+            &rect("fill='red' transform='translate(20)' style='transform:none'"),
+            RECT,
+            0,
+        ),
+        (
+            &rect("style='fill:red;fill:color(display-p3 1 0 0)'"),
+            RECT,
+            0,
+        ),
+        (&rect("style='display:NONE'"), "", 0),
+        (
+            &format!("<g id='a'/>{}", rect("mask='url(#a)' fill='url(#a) red'")),
+            RECT,
+            0,
+        ),
+        (
+            &format!("<defs><g id='ä'>{RECT}</g></defs><use href='#%C3%A4'/>"),
+            RECT,
+            0,
+        ),
+        (
+            &format!("<svg style='width:50px;height:50px' viewBox='0 0 50 50'>{RECT}</svg>"),
+            RECT,
+            0,
+        ),
+        (
+            &format!(
+                "<symbol id='s' viewBox='0 0 50 50'>{RECT}</symbol><use href='#s' width='50' height='50' style='width:30px;height:30px'/>"
+            ),
+            RECT,
+            0,
+        ),
+    ]);
+    for style in [
+        "all:initial",
+        "text-decoration-line:underline",
+        "text-decoration:underline red dotted",
+        "text-orientation:upright",
+        "font-variant-caps:small-caps",
+        "font-variant:small-caps",
+    ] {
+        let text = square(&format!("<text y='20' style='{style}'>a</text>"));
+        assert_eq!(open(&text).unwrap().not_shown(), parts(1), "{style}");
+    }
 }

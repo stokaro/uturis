@@ -275,10 +275,13 @@ fn a_drawing_says_what_it_does_not_show() {
     }
     // The words of a part that is not drawn can still be found.
     assert_eq!(open(&square(html)).unwrap().text(), "Words");
-    // Drawing programs write the same words a second time for others.
+    // The fallback may have different words.
     let choice = format!("<switch>{html}<text y='50'>Other</text></switch>");
     let drawing = open(&square(&choice)).unwrap();
-    assert_eq!((drawing.text(), drawing.not_shown()), ("Other", &[][..]));
+    assert_eq!(
+        (drawing.text(), drawing.not_shown()),
+        ("Other\nWords", &[NotShown::Html { count: 1 }][..])
+    );
 }
 
 #[test]
@@ -909,6 +912,15 @@ fn the_reader_for_xml_cannot_be_kept_busy() {
         with(&entity("a", "b").repeat(100_000), &"&a;".repeat(50_000)),
         // The reader compares each attribute with the others, and each name with all prefixes.
         with("", &format!("<g{}/>", list(60_000, "a"))),
+        with("", &format!("<g{}/>", list(9000, &"a".repeat(96)))),
+        with(
+            "",
+            &format!(
+                "<g{}>{}</g>",
+                list(1000, "xmlns:a"),
+                "<g xmlns='x'/>".repeat(9000)
+            ),
+        ),
         with("", &format!("<g a='>'{}/>", list(60_000, "a"))),
         with(
             "",
@@ -970,4 +982,66 @@ fn a_cut_or_changed_file_makes_no_panic() {
         }
     }
     assert!(drawn > 50 && refused > 50, "{drawn} {refused}");
+}
+
+#[test]
+fn all_missing_letters_are_reported_and_the_others_are_drawn() {
+    let text = square("<text y='40' font-family='inherit'>猫犬鳥猫a&#xF39;</text>");
+    let drawing = open_with(
+        &text,
+        |wanted| {
+            assert!(wanted.families.is_empty());
+            open_sans()
+        },
+        &Limits::default(),
+    )
+    .unwrap();
+    assert_eq!(drawing.text(), "猫犬鳥猫a\u{f39}");
+    assert_eq!(
+        drawing.not_shown(),
+        [NotShown::Characters {
+            count: 5,
+            known: vec!['\u{f39}', '犬', '猫', '鳥'],
+        }]
+    );
+    let picture = drawing
+        .draw(&DrawRequest::with_longest_side(100), &Stop::new())
+        .unwrap();
+    assert!(painted(&picture) > 0);
+}
+
+#[test]
+fn the_reader_limits_reused_content_before_drawing() {
+    let large = "<rect width='2' height='2'/>".repeat(150);
+    let mut cases = vec![format!(
+        "<mask id='m'><g id='a'>{large}</g></mask><use href='#a'/>{}",
+        "<rect width='1' height='1' mask='url(#m)'/>".repeat(1200)
+    )];
+    for paint in ["context-fill", "context-stroke"] {
+        cases.push(format!("<pattern id='p' width='1' height='1'/><marker id='m'><path fill='{paint}'/></marker><path stroke='url(#p)' marker-end='url(#m)'/>"));
+    }
+    for shape in [
+        "rect",
+        "circle",
+        "ellipse",
+        "path d='M1 1 A10000 10000 0 0 1 20 20'",
+    ] {
+        cases.push(format!(
+            "<marker id='m'>{large}</marker><g marker-mid='url(#m)'>{}</g>",
+            format!("<{shape}/>").repeat(100)
+        ));
+    }
+    for content in cases {
+        assert!(
+            matches!(
+                open(&square(&content)),
+                Err(Error::Limit {
+                    kind: LimitKind::WorkTime,
+                    ..
+                })
+            ),
+            "{}",
+            &content[..60]
+        );
+    }
 }

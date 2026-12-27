@@ -85,11 +85,11 @@ pub fn open(
     }
     stop.check()?;
 
-    let mut work = Work::new();
+    let mut work = Work::new(stop);
     let elements = Elements::of(&document)?;
     let sheets = plain::sheets(&elements, &mut work)?;
     let mut plain = plain::read(&elements, &sheets, &mut work)?;
-    weight::check(&mut plain)?;
+    weight::check(&mut plain, &mut work)?;
     stop.check()?;
 
     let fonts = if plain.fonts.letters.is_empty() {
@@ -99,8 +99,10 @@ pub fn open(
     };
     stop.check()?;
     let pictures = Pictures::read(&plain, limits, stop)?;
+    let db = database(fonts);
+    let absent = remove_missing(&mut plain, &db, &mut work)?;
     let resolver = Resolver {
-        fonts: FontdbResolver::new(move || database(fonts)),
+        fonts: FontdbResolver::new(move || db),
         has_no_font: AtomicBool::new(false),
         missing: Mutex::default(),
         stop: stop.clone(),
@@ -116,7 +118,7 @@ pub fn open(
     let without_font: Vec<_> = plain
         .characters
         .iter()
-        .filter(|(c, _)| has_no_font || missing.contains(c))
+        .filter(|(c, _)| has_no_font || absent.contains(c) || missing.contains(c))
         .collect();
     if !without_font.is_empty() {
         not_shown.push(NotShown::Characters {
@@ -245,6 +247,44 @@ impl Tree {
 fn catch<T>(work: impl FnOnce() -> T) -> Result<T> {
     catch_unwind(AssertUnwindSafe(work))
         .map_err(|_| Error::not_supported("an SVG that the library cannot handle"))
+}
+
+/// The shaper can stop searching at the first missing glyph of a run.
+/// Keep the original words for search and omit those glyphs only from the drawing.
+fn remove_missing(
+    plain: &mut Plain,
+    db: &fontdb::Database,
+    work: &mut Work,
+) -> Result<BTreeSet<char>> {
+    let mut missing: BTreeSet<_> = plain
+        .characters
+        .keys()
+        .copied()
+        .filter(|&c| has_form(c))
+        .collect();
+    for face in db.faces() {
+        if missing.is_empty() {
+            break;
+        }
+        work.pay(1000 + 100 * missing.len())?;
+        db.with_face_data(face.id, |bytes, index| {
+            if let Ok(font) = skrifa::FontRef::from_index(bytes, index) {
+                let map = skrifa::charmap::Charmap::new(&font);
+                missing.retain(|&c| map.map(c).is_none());
+            }
+        });
+    }
+    if !missing.is_empty() {
+        for element in &mut plain.elements {
+            for child in &mut element.children {
+                if let plain::Child::Text(text) = child {
+                    work.pay(text.len())?;
+                    text.retain(|c| !missing.contains(&c));
+                }
+            }
+        }
+    }
+    Ok(missing)
 }
 
 /// Chooses fonts, and remembers the characters that no font has.

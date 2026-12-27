@@ -31,12 +31,18 @@ pub fn check(text: &str) -> Result<()> {
     let letters = entities.longest.saturating_mul(named);
     let prefixes = entities.prefixes.saturating_mul(named);
     let prefixes = prefixes.saturating_add(text.matches("xmlns:").count());
+    // Default namespace declarations also copy the entire prefix table.
+    let declarations = text
+        .matches("xmlns")
+        .count()
+        .saturating_add(entities.declarations.saturating_mul(named));
     let pairs = entities.pairs.saturating_mul(named);
     let pairs = pairs.saturating_add(pairs_of_attributes(text));
     let names = parts + text.matches(':').count();
     if parts > MOST_PARTS
         || letters > MOST_LETTERS_OF_ENTITIES
         || prefixes > MOST_PREFIXES
+        || declarations.saturating_mul(prefixes) > 8_000_000
         || prefixes.saturating_mul(names) > MOST_COMPARISONS
         || pairs > MOST_COMPARISONS
     {
@@ -51,6 +57,7 @@ struct Entities {
     /// How many others can be inside of one, with those inside of these.
     copies: usize,
     prefixes: usize,
+    declarations: usize,
     pairs: usize,
 }
 
@@ -60,6 +67,7 @@ impl Entities {
             longest: 0,
             copies: 1,
             prefixes: 0,
+            declarations: 0,
             pairs: 0,
         };
         for (index, (at, sign)) in text.match_indices("<!ENTITY").enumerate() {
@@ -74,6 +82,7 @@ impl Entities {
             let value = value.split(quote).next().unwrap_or_default();
             all.longest = all.longest.max(value.len());
             all.copies = all.copies.saturating_mul(1 + value.matches('&').count());
+            all.declarations += value.matches("xmlns").count();
             all.prefixes += value.matches("xmlns:").count();
             all.pairs += pairs_of_attributes(value);
         }
@@ -89,15 +98,17 @@ fn pairs_of_attributes(text: &str) -> usize {
     let pairs = tags.map(|tag| {
         let mut quote = None;
         let mut count = 0_usize;
+        let mut names = 0_usize;
         for byte in tag.bytes() {
             match (quote, byte) {
                 (Some(end), byte) if byte == end => (quote, count) = (None, count + 1),
                 (None, b'"' | b'\'') => quote = Some(byte),
                 (None, b'>') => break,
+                (None, _) => names += 1,
                 _ => {}
             }
         }
-        count * count / 2
+        count.saturating_mul(count + names / 16) / 2
     });
     pairs.fold(0, usize::saturating_add)
 }

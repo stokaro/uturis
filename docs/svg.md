@@ -16,20 +16,25 @@ The code is in `crates/picture/src/svg/`: `detect.rs` finds out whether a file i
 
 One step is about a nanosecond on a usual computer of today. To open a file and to draw it can need 1,000,000,000 steps each. More is `LimitKind::WorkTime`. Our own work on a file has an allowance of 300,000,000 smaller steps. A loop that is not in these tables is a mistake, so please look here first after an update of the library.
 
+The crate checks for cancellation while spending its allowance. These counts bound the work and storage of individual stages. Use a worker with process limits for a hard memory or time limit.
+
 ### Before the library
 
 | Loop | What makes it long | What limits it |
 | --- | --- | --- |
 | Reading the XML (`roxmltree`) | The length, and the number of its elements, texts and comments | 32 MiB of text, 1,000,000 signs `<`, 600,000 nodes (`xml.rs`, `tree.rs`) |
 | Entities | One that is named many times, and one inside of another one | 100 entities, and 8 MiB of text that they can bring in. Their attributes and prefixes count each time (`xml.rs`) |
-| Prefixes of names | The reader goes through them for each name. An element with a new one copies those of its parents | 10,000 in a file, and prefixes × names at most 200,000,000 (`xml.rs`) |
-| Attributes of an element | The reader compares each one with the others | 200,000,000 comparisons in a file, so about 20,000 attributes of one element (`xml.rs`) |
+| Prefixes of names | The reader goes through them for each name. An element with a new one copies those of its parents | 10,000 in a file, and prefixes × names at most 200,000,000. Prefixes × namespace declarations, including default ones, at most 8,000,000 (`xml.rs`) |
+| Attributes of an element | The reader compares each one with the others | 200,000,000 comparisons in a file. Each 16 bytes outside quoted values add to the count (`xml.rs`) |
 | Elements inside of each other | The stack | 200 levels (`elements.rs`) |
 | Reading a style sheet | Its length, and the blocks inside of blocks | The allowance: each level pays for its letters. 200 levels (`sheet.rs`) |
+| Storage for styles | Short selectors and repeated declarations | Before allocation, 300 steps per selector byte, 2,000 per selector, 500 per part or declaration |
+| Counting references | Many masks under the same groups | Each parent, attribute and inherited link uses the shared allowance. A cached subtree counts again at each use |
+| Font coverage | Characters × faces | Each face pays for the characters still missing. Only the drawing loses these characters. The searchable text keeps them |
 | Finding the rules for an element | Elements × rules × parts of a selector × parents and elements before it | The allowance: each comparison pays. A selector looks at each element once for each of its parts (`sheet.rs`) |
 | Values of an element | Elements × declarations × letters | The allowance (`plain.rs`) |
 | Names such as `--color` | Each element with one of its own copies those of its parent | The allowance, 500 steps for each name (`plain.rs`) |
-| `var()` | A name that has two others in it doubles its length each time | 10,000 letters and 100 replacements for a value (`value.rs`) |
+| `var()` | A name that has two others in it doubles its length each time | 10,000 letters and 100 replacements for a value. Each pass pays for the current length (`value.rs`) |
 | Words of a text in a `tref` | Elements × letters | The allowance, 100 steps for a letter (`plain.rs`) |
 | Pictures | Pixels, and copies of one picture | Each different one is decoded once. The pixels of all, also of those that cannot be read, have the limit of one picture (`tree.rs`) |
 | Text of the new file | Elements × values | It has no value more than the file or its style sheets gave to an element, and these paid |
@@ -45,7 +50,7 @@ All of these are in `weight.rs`. "Copies" are those of `use`, and those of patte
 | Attributes | For each property, the library looks at the attributes of the element and of all its parents | Attributes × elements inside, 100 steps |
 | Values that a group hands down | They are read again for each element inside | Letters × elements inside, 10 steps |
 | Paths | Letters, and the curves of arcs and round forms | 10 steps for a letter, 100 for a curve |
-| Markers | One copy for each point of a line | Points × weight of the marker |
+| Markers | One copy for each point of a line | Points × weight of the marker, including arc subdivisions and 16 points per round shape or rectangle. Context paint together with linked paint is refused before rendering |
 | Gradients, patterns, masks, clip paths, filters | One copy for each user. Each is compared with all before it | Users × weight, and half a step for each pair. A function such as `blur()` counts as a filter |
 | Gradients and patterns that lead to another one | The length of this chain | 200 levels |
 | Steps of a filter | Each looks for the results of those before it | 50 steps for each pair |

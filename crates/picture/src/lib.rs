@@ -191,7 +191,7 @@
 //! | Colors | names, `#` with 3, 4, 6 and 8 signs, `currentColor`, and `rgb()`, `rgba()`, `hsl()`, `hsla()` in their old and new forms |
 //! | Values | `var()` with names such as `--color`, `light-dark()` with its first value, `inherit`, `initial`, `unset`, `!important` |
 //! | Selectors | `*`, names, classes, `#id`, `[a]` with all comparisons, `:not()`, `:is()`, `:where()`, `:nth-child()` and its relatives, `:root`, and the four ways to join them |
-//! | Rules | `@layer`, and `@media` for a screen in light colors |
+//! | Rules | `@layer` without layer priority (with a note), and `@media` for a screen in light colors |
 //! | References | `#name` inside of the file, and `data:` for pictures |
 //!
 //! A value that the crate does not understand does not replace the one before it, as in CSS. The
@@ -206,6 +206,10 @@
 //! | [`NotShown::Script`] | a script. Nothing runs |
 //! | [`NotShown::Movement`] | an animation, or `@keyframes`. The result is what the file shows without it |
 //! | [`NotShown::Html`] | HTML inside of a drawing. Its words are in [`Drawing::text`] |
+//!
+//! Nested rules, unsupported text decorations, small capitals, text orientation and the CSS
+//! property `all` also have a note. A drawing with both context paint and a linked fill or stroke
+//! exceeds the work limit because a marker can copy the paint of every shape that uses it.
 //!
 //! Other properties and attributes have no note. Most of them change nothing that a picture shows
 //! (`cursor`, `aria-label`), or no browser knows them. One that does belongs into the first row.

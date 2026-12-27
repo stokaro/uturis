@@ -156,6 +156,12 @@ const OTHERS: &[&str] = &[
     "offset-path",
     "rotate",
     "scale",
+    "text-decoration-line",
+    "text-decoration-color",
+    "text-decoration-style",
+    "text-decoration-thickness",
+    "text-orientation",
+    "font-variant-caps",
     "text-shadow",
     "text-transform",
     "transform-box",
@@ -173,8 +179,21 @@ pub fn property_of(name: &str) -> Option<&'static Property> {
 
 /// Whether a person can miss this property, although nothing here knows it.
 pub fn is_missed(name: &str, value: &str, is_attribute: bool) -> bool {
+    if name == "all" {
+        return true;
+    }
     // As an attribute, `rotate` is for the letters of a text, and `scale` for a filter.
-    let is_known = !is_attribute || matches!(name, "clip" | "vector-effect");
+    let is_known = !is_attribute
+        || matches!(
+            name,
+            "clip"
+                | "vector-effect"
+                | "text-orientation"
+                | "font-variant-caps"
+                | "text-decoration-line"
+                | "text-decoration-color"
+                | "text-decoration-style"
+        );
     is_known
         && OTHERS.contains(&name)
         && !matches!(
@@ -376,41 +395,52 @@ fn color(value: &str) -> Option<Cow<'_, str>> {
 
 /// Puts the values of `var()` and `light-dark()` in their places. Nothing if one is not known.
 ///
-/// `known` gives the value of a name such as `--color`.
+/// `names` gives the value of a name such as `--color`.
 pub fn resolved<'a>(
     value: &'a str,
-    known: &dyn Fn(&str) -> Option<String>,
-) -> Option<Cow<'a, str>> {
+    names: &std::collections::HashMap<String, String>,
+    work: &mut super::work::Work,
+) -> uturis_base::Result<Option<Cow<'a, str>>> {
     /// A value can lead to another one.
     const DEEPEST: usize = 10;
     /// Each step can make the value longer.
     const LONGEST: usize = 10_000;
     let mut value = Cow::Borrowed(value);
     for _ in 0..DEEPEST * 10 {
+        work.pay(10 * value.len())?;
         let (at, name) = match (value.find("var("), value.find("light-dark(")) {
             (Some(var), Some(both)) if both < var => (both, "light-dark("),
             (Some(var), _) => (var, "var("),
             (None, Some(both)) => (both, "light-dark("),
-            (None, None) => return Some(value),
+            (None, None) => return Ok(Some(value)),
         };
         let inside = &value[at + name.len()..];
-        let end = end_of(inside, ")")?;
+        let Some(end) = end_of(inside, ")") else {
+            return Ok(None);
+        };
         let (first, second) = match end_of(&inside[..end], ",") {
             Some(comma) => (&inside[..comma], Some(&inside[comma + 1..end])),
             None => (&inside[..end], None),
         };
         let new = if name == "var(" {
-            known(first.trim_ascii()).or_else(|| second.map(|it| it.trim_ascii().to_owned()))?
+            let Some(new) = names
+                .get(first.trim_ascii())
+                .map(String::as_str)
+                .or_else(|| second.map(str::trim_ascii))
+            else {
+                return Ok(None);
+            };
+            new
         } else {
-            first.trim_ascii().to_owned()
+            first.trim_ascii()
         };
         if value.len() + new.len() > LONGEST {
-            return None;
+            return Ok(None);
         }
         let after = &inside[end + 1..];
         value = format!("{}{new}{after}", &value[..at]).into();
     }
-    None
+    Ok(None)
 }
 
 /// Where the first of these signs is that does not stand in quotation marks or in brackets.

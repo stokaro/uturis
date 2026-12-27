@@ -302,7 +302,7 @@ impl Notes {
         match element.kind {
             Kind::Script => self.has_script = true,
             Kind::Movement => self.has_movement = true,
-            Kind::Html if !has_other(elements, index) => self.html += 1,
+            Kind::Html => self.html += 1,
             Kind::Part if !has_other(elements, index) => self.parts += 1,
             Kind::Known(_) => {
                 let mut attributes = element.node.attributes();
@@ -325,7 +325,8 @@ fn has_other(elements: &Elements, index: usize) -> bool {
 }
 
 fn notes_have_words(elements: &Elements, index: usize) -> bool {
-    matches!(elements[index].kind, Kind::Html | Kind::Part) && !has_other(elements, index)
+    elements[index].kind == Kind::Html
+        || elements[index].kind == Kind::Part && !has_other(elements, index)
 }
 
 struct Reader<'e, 'a, 'input> {
@@ -460,6 +461,14 @@ impl<'a> Reader<'_, 'a, '_> {
         for is_important in [false, true] {
             let list = lists.iter().flat_map(|list| list.iter());
             for declaration in list.filter(|it| it.is_important == is_important) {
+                // Shorthand properties expand into several entries before
+                // the cascade chooses which ones to keep.
+                let entries = match declaration.name {
+                    "font" => 7,
+                    "marker" => 3,
+                    _ => 1,
+                };
+                work.pay(500 * entries + 10 * declaration.name.len() + declaration.value.len())?;
                 add_all(declaration, &mut all);
             }
         }
@@ -468,6 +477,7 @@ impl<'a> Reader<'_, 'a, '_> {
         let names = names(parent.unwrap_or_default(), &all, work)?;
         self.values[index] = names.clone();
         let mut done = HashSet::new();
+        let mut wide_colors = HashSet::new();
         for (name, value, source) in all.iter().rev() {
             work.pay(100 + 4 * value.len())?;
             if name.starts_with("--") || done.contains(name.as_ref()) {
@@ -478,7 +488,7 @@ impl<'a> Reader<'_, 'a, '_> {
                 name => name,
             };
             let value = value.trim_ascii();
-            if *source == Source::Style && self.size(name, value, &names, new)? {
+            if *source == Source::Style && self.size(name, value, &names, new, work)? {
                 done.insert(name.to_owned());
                 continue;
             }
@@ -498,13 +508,19 @@ impl<'a> Reader<'_, 'a, '_> {
             if property.name == "background-color" && new.parent.is_some() {
                 continue;
             }
-            match self.property(property, value, &names, new)? {
+            match self.property(property, value, &names, new, work)? {
                 Answer::Understood => drop(done.insert(name.to_owned())),
                 Answer::Outside => self.plain.not_shown.outside += 1,
                 // A value without a word is a mistake, and browsers take the next one too.
                 Answer::Unknown if value.is_empty() => {}
+                Answer::Unknown if value.starts_with("color(display-p3") => {
+                    wide_colors.insert(name);
+                }
                 Answer::Unknown => self.plain.not_shown.parts += 1,
             }
+        }
+        for name in wide_colors {
+            self.plain.not_shown.parts += u32::from(!done.contains(name));
         }
         Ok(())
     }
@@ -516,6 +532,7 @@ impl<'a> Reader<'_, 'a, '_> {
         value: &str,
         names: &Names,
         new: &mut New,
+        work: &mut Work,
     ) -> Result<Answer> {
         if value.len() > LONGEST {
             return Ok(Answer::Unknown);
@@ -530,18 +547,33 @@ impl<'a> Reader<'_, 'a, '_> {
             "unset" | "revert" | "revert-layer" => return Ok(Answer::Understood),
             _ => value,
         };
-        let Some(value) = resolved(value, &|name| names.get(name).cloned()) else {
+        let Some(value) = resolved(value, names, work)? else {
             return Ok(Answer::Unknown);
         };
         if property.name == "filter" {
             return self.filter(&value, new);
+        }
+        if property.name == "transform" && value.eq_ignore_ascii_case("none") {
+            return Ok(Answer::Understood);
+        }
+        if property.name == "display" && value.eq_ignore_ascii_case("none") {
+            set(new, "display", "none");
+            return Ok(Answer::Understood);
+        }
+        if property.name == "font-variant" && value.eq_ignore_ascii_case("small-caps")
+            || property.name == "text-decoration"
+                && value
+                    .split_ascii_whitespace()
+                    .any(|word| !matches!(word, "none" | "underline" | "overline" | "line-through"))
+        {
+            self.plain.not_shown.parts += 1;
         }
         let Some(value) = property.understand(&value) else {
             return Ok(Answer::Unknown);
         };
         let value = match value {
             Understood::Value(value) => value,
-            Understood::Link(link, fallback) => match self.target(link) {
+            Understood::Link(link, fallback) => match self.property_target(link, property.name) {
                 Some(target) => {
                     self.referred.insert(target);
                     new.links.push((Spread::of(property.name), target));
@@ -565,7 +597,9 @@ impl<'a> Reader<'_, 'a, '_> {
                 );
             }
             "font-family" => {
-                self.family(&value);
+                if !value.eq_ignore_ascii_case("inherit") {
+                    self.family(&value);
+                }
                 set(new, property.name, &value);
             }
             _ => {
@@ -582,9 +616,45 @@ impl<'a> Reader<'_, 'a, '_> {
         Ok(Answer::Understood)
     }
 
+    /// Decode a fragment only after the address is known to be local.
+    fn named(&self, name: &str) -> Option<&usize> {
+        if !name.contains('%') {
+            return self.names.get(name);
+        }
+        let mut bytes = name.as_bytes().iter().copied();
+        let mut decoded = Vec::with_capacity(name.len());
+        while let Some(byte) = bytes.next() {
+            decoded.push(if byte == b'%' {
+                let high = char::from(bytes.next()?).to_digit(16)?;
+                let low = char::from(bytes.next()?).to_digit(16)?;
+                (16 * high + low) as u8
+            } else {
+                byte
+            });
+        }
+        self.names.get(std::str::from_utf8(&decoded).ok()?)
+    }
+
+    fn property_target(&self, link: Link, property: &str) -> Option<usize> {
+        let Link::Here(name) = link else {
+            return None;
+        };
+        let index = *self.named(name)?;
+        let Kind::Known(kind) = self.elements[index].kind else {
+            return None;
+        };
+        let valid = match property {
+            "mask" => kind == "mask",
+            "clip-path" => kind == "clipPath",
+            "fill" | "stroke" => matches!(kind, "pattern" | "linearGradient" | "radialGradient"),
+            _ => kind == "marker",
+        };
+        if valid { self.numbers[index] } else { None }
+    }
+
     fn is_filter(&self, link: Link) -> bool {
         let target = match link {
-            Link::Here(name) => self.names.get(name),
+            Link::Here(name) => self.named(name),
             _ => None,
         };
         target.is_some_and(|target| self.elements[*target].kind == Kind::Known("filter"))
@@ -630,14 +700,27 @@ impl<'a> Reader<'_, 'a, '_> {
     }
 
     /// The size and the place of a form can be in a style. Returns whether this was one.
-    fn size(&mut self, name: &str, value: &str, names: &Names, new: &mut New) -> Result<bool> {
+    fn size(
+        &mut self,
+        name: &str,
+        value: &str,
+        names: &Names,
+        new: &mut New,
+        work: &mut Work,
+    ) -> Result<bool> {
         let is_path = name == "d" && new.name == "path";
         let size = SIZES.iter().copied().find(|it| *it == name);
         // The size of the whole drawing depends on the page around it.
-        if !is_path && size.is_none() || matches!(new.name, "svg" | "text" | "tspan") {
+        if new.name == "use" && matches!(name, "width" | "height") {
+            return Ok(true);
+        }
+        if !is_path && size.is_none()
+            || (new.name == "svg" && new.parent.is_none())
+            || matches!(new.name, "text" | "tspan")
+        {
             return Ok(false);
         }
-        let Some(value) = resolved(value, &|name| names.get(name).cloned()) else {
+        let Some(value) = resolved(value, names, work)? else {
             self.plain.not_shown.parts += 1;
             return Ok(false);
         };
@@ -682,7 +765,7 @@ impl<'a> Reader<'_, 'a, '_> {
     /// The number of the element that a link names.
     fn target(&self, link: Link) -> Option<usize> {
         match link {
-            Link::Here(name) => self.numbers[*self.names.get(name)?],
+            Link::Here(name) => self.numbers[*self.named(name)?],
             _ => None,
         }
     }
@@ -707,7 +790,7 @@ impl<'a> Reader<'_, 'a, '_> {
         let link = Link::of(address);
         if name == "tref" {
             let target = match link {
-                Link::Here(name) => self.names.get(name).copied(),
+                Link::Here(name) => self.named(name).copied(),
                 _ => None,
             };
             if let Some(target) = target {
