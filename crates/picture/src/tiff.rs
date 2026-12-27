@@ -382,6 +382,16 @@ fn read_head(page: &Page<'_, '_>) -> Result<Head> {
     let problem = |error| tiff_error(error, limits);
     let (mut decoder, facts) = page.decoder(None)?;
     check_row(&mut decoder, limits)?;
+    // TIFF 6.0 defaults to unsigned integers. The fallback decoder assumes floats
+    // for 32-bit RGB when the tag is absent.
+    if most_bits(&mut decoder).map_err(problem)? == 32
+        && decoder
+            .find_tag(Tag::SampleFormat)
+            .map_err(problem)?
+            .is_none()
+    {
+        return Err(rare_colors());
+    }
     let (width, height) = decoder.dimensions().map_err(problem)?;
     let color = decoder.colortype().map_err(problem)?;
     let alpha = alpha(&mut decoder).map_err(problem)?;
