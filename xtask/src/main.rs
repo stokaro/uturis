@@ -6,9 +6,11 @@ use std::process::{Command, ExitCode};
 const USAGE: &str = "\
 Usage: cargo xtask <command>
 
-  check                Run formatting, Clippy, the tests and `cargo deny check`
-  check --no-licenses  The same without `cargo deny check`. CI runs that once and
-                       not on each system, because deny.toml names all of them.
+  check                Run formatting, Clippy, the tests, the builds of `features`
+                       and `cargo deny check`
+  check --no-licenses  The same without the last two. CI runs them once and not on
+                       each system.
+  features             Test the crates without each of their features
 
 `cargo deny` is a program of its own: cargo install --locked cargo-deny@0.22.2";
 
@@ -18,8 +20,9 @@ fn main() -> ExitCode {
     let arguments: Vec<_> = std::env::args().skip(1).collect();
     let arguments: Vec<_> = arguments.iter().map(String::as_str).collect();
     let result = match arguments.as_slice() {
-        ["check"] => code().and_then(|()| licenses()),
+        ["check"] => code().and_then(|()| features()).and_then(|()| licenses()),
         ["check", "--no-licenses"] => code(),
+        ["features"] => features(),
         ["help" | "--help" | "-h"] => {
             println!("{USAGE}");
             Ok(())
@@ -43,9 +46,25 @@ fn code() -> Result<()> {
     // two would look at them too.
     cargo("fmt -- --check")?;
     cargo("clippy --workspace --all-targets --no-deps --locked -- -D warnings")?;
-    cargo("test --workspace --locked")?;
-    // A program can leave out the ciphers.
-    cargo("test --package uturis-pdf --no-default-features --test pages --locked")
+    cargo("test --workspace --locked")
+}
+
+/// A program can leave out the decoders of LZMA and Zstandard for pictures, one of them or both, and
+/// the ciphers for PDF files.
+fn features() -> Result<()> {
+    for (package, features, test) in [
+        ("uturis-picture", "", "tiff"),
+        ("uturis-picture", " --features tiff-lzma", "tiff"),
+        ("uturis-picture", " --features tiff-zstd", "tiff"),
+        ("uturis-pdf", "", "pages"),
+    ] {
+        let build = format!("--package {package} --locked --no-default-features{features}");
+        cargo(&format!(
+            "clippy {build} --all-targets --no-deps -- -D warnings"
+        ))?;
+        cargo(&format!("test {build} --test {test}"))?;
+    }
+    Ok(())
 }
 
 fn licenses() -> Result<()> {

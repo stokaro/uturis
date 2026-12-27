@@ -11,6 +11,13 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = ["tiff-lzma", "tiff-zstd"]
+# Without one of these two, a program does not contain the decoder, and a TIFF that needs it gives
+# `NotSupported`. They are for a program that must not have such code. Few files need them.
+tiff-lzma = ["dep:lzma-rust2"]
+tiff-zstd = ["dep:ruzstd"]
+
 [dependencies]
 uturis-base = { path = "../base" }
 # It counts the frames of a GIF without decoding them. The version is the one of `image`.
@@ -27,6 +34,6 @@ zune-jpeg = { version = "0.5.19", features = ["scaled"] }
 # These five unpack the strips and tiles of a TIFF.
 fax = "0.3.0"
 flate2 = "1"
-lzma-rust2 = { version = "0.27.0", default-features = false, features = ["std", "xz"] }
-ruzstd = "0.9.1"
+lzma-rust2 = { version = "0.27.0", default-features = false, features = ["std", "xz"], optional = true }
+ruzstd = { version = "0.9.1", optional = true }
 weezl = "0.1.12"

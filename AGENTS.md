@@ -35,7 +35,7 @@ git worktree add .claude/worktrees/<task> -b <branch> origin/main
 
 ## Checks and pull requests
 
-`cargo xtask check` runs everything that CI runs: formatting, Clippy without warnings, the tests, and the licenses of all dependencies. The last one needs `cargo-deny`, and `cargo xtask help` says how to install it. CI runs the rest on Linux, macOS and Windows, each on x86-64 and ARM64.
+`cargo xtask check` runs everything that CI runs: formatting, Clippy without warnings, the tests, the tests without the features that a program can leave out, and the licenses of all dependencies. The last one needs `cargo-deny`, and `cargo xtask help` says how to install it. CI runs the last two once, and the rest on Linux, macOS and Windows, each on x86-64 and ARM64.
 
 A pull request closes an issue and does only what the issue asks. Fill in the [template](.github/pull_request_template.md), and answer the question about the origin of the code truthfully. Say what you ran and what you did not. The title becomes the subject of the commit on `main`.
 

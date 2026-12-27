@@ -27,6 +27,9 @@
 //! (also in the form from before TIFF 6.0), Deflate, JPEG, PackBits, LZMA, Zstandard, or the
 //! compression 32771, which is a fax too.
 //!
+//! LZMA and Zstandard are the features `tiff-lzma` and `tiff-zstd`, which are on by default. Without
+//! one of them, such a TIFF gives [`Error::NotSupported`].
+//!
 //! JPEG with 12 bits, arithmetic coding or several sizes is not supported. The same is true for
 //! TIFF with Lab, JBIG, JPEG 2000 or WebP, with 32 bits in tiles for each color alone, with fewer
 //! pixels for the colors than for the brightness if each is stored alone, or with a fax of group 4
@@ -150,6 +153,7 @@
 //!
 //! [`Error::Damaged`]: uturis_base::Error::Damaged
 //! [`Error::EndMissing`]: uturis_base::Error::EndMissing
+//! [`Error::NotSupported`]: uturis_base::Error::NotSupported
 //! [`Gap::EndMissing`]: uturis_base::Gap::EndMissing
 //! [`Limits`]: uturis_base::Limits
 //! [`Limits::pixels`]: uturis_base::Limits::pixels
