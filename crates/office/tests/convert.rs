@@ -237,3 +237,43 @@ fn a_duplicate_part_excluded_from_comparison_is_reported() {
     assert!(result.pdfs[0].starts_with(b"%PDF-"));
     assert!(result.missing.contains(&Missing::NotCompared));
 }
+
+#[test]
+fn an_oversized_comparison_part_is_not_requested() {
+    struct Slides(Directory);
+    impl package::Parts for Slides {
+        fn list(
+            &self,
+            budget: package::Budget,
+            stop: &Stop,
+        ) -> package::Result<Vec<package::Entry>> {
+            let mut entries = self.0.list(budget, stop)?;
+            entries.push(package::Entry {
+                id: usize::MAX,
+                name: "ppt/slides/slide99.xml".into(),
+                size: Some(300 << 20),
+            });
+            Ok(entries)
+        }
+        fn read(&self, id: usize, most: u64, stop: &Stop) -> package::Result<Vec<u8>> {
+            assert_ne!(id, usize::MAX);
+            self.0.read(id, most, stop)
+        }
+    }
+    let stop = Stop::new();
+    let slides = office::pptx();
+    let bytes = office::pack(&slides.parts);
+    let directory = Slides(Directory(slides.parts));
+    let budget = package::Budget {
+        part: 512 << 20,
+        total: 512 << 20,
+        ..Default::default()
+    };
+    let parts = package::Package::open(&directory, budget, &stop).unwrap();
+    let input = Input::new(&bytes, &Limits::default(), &stop)
+        .unwrap()
+        .with_parts(&parts);
+    let result = convert(input, Kind::Pptx).unwrap();
+    assert!(result.pdfs[0].starts_with(b"%PDF-"));
+    assert!(result.missing.contains(&Missing::NotCompared));
+}
