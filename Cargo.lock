@@ -1328,6 +1328,20 @@ name = "uturis-base"
 version = "0.0.0"
 
 [[package]]
+name = "uturis-fixtures"
+version = "0.0.0"
+dependencies = [
+ "flate2",
+ "image",
+ "png",
+ "tiff",
+ "uturis-base",
+ "uturis-pdf",
+ "uturis-picture",
+ "uturis-text",
+]
+
+[[package]]
 name = "uturis-hayro"
 version = "0.10.0"
 dependencies = [
