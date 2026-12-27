@@ -57,7 +57,7 @@ hayro has a callback that finds fonts which a PDF does not contain. It calls it 
 
 ## Update the copies
 
-Take a new release of all four together, because each one names the others.
+`cargo xtask copies` says whether crates.io has a newer release. CI runs it once a week, and [AGENTS.md](../AGENTS.md#changed-copies-of-other-crates) has the rules for all copies. Take a new release of all four together, because each one names the others.
 
 1. Get the old and the new release as they are published:
 

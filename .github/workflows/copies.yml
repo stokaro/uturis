@@ -1,0 +1,23 @@
+name: Copies
+
+on:
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  releases:
+    name: Newest releases of the copies
+    if: github.event_name != 'schedule' || github.repository == 'stokaro/uturis'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      # AGENTS.md says what to do if a copy is behind.
+      - run: cargo xtask copies

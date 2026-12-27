@@ -33,6 +33,22 @@ git worktree add .claude/worktrees/<task> -b <branch> origin/main
 
 `.codex/worktrees/<task>` is the same for Codex. Never remove or change the worktree of somebody else.
 
+## Changed copies of other crates
+
+`vendor/` has copies of crates that need changes which their projects do not have. For each one:
+
+- Its name is that of the crate with `uturis-` before it, and its version is that of the release that it was made from. So a program needs no `[patch]`.
+- A line in [ORIGINS.md](ORIGINS.md) names the commit and the license, and the license stays in the folder.
+- A page in `docs/` lists the changes with their reasons, and says how to update the copy. For the crates of hayro it is [docs/pdf-renderer.md](docs/pdf-renderer.md#update-the-copies).
+
+`cargo xtask copies` compares each copy with the newest release on crates.io. CI runs it every Monday, and it fails if a copy is behind. Then update it in a pull request of its own:
+
+1. Put our changes on top of the new release, and drop those that the project now has.
+2. Run the tests of the project on the changed copy, and `cargo xtask check` here. Look at what draws or reads differently.
+3. Change the versions and the commit in ORIGINS.md and on the page.
+
+If an update has to wait, open an issue and add it to `PLANNED` in `xtask/src/copies.rs`. The check then passes until the copy is current, and asks for the line to be removed.
+
 ## Checks and pull requests
 
 `cargo xtask check` runs everything that CI runs: formatting, Clippy without warnings, the tests, the tests without the features that a program can leave out, and the licenses of all dependencies. The last one needs `cargo-deny`, and `cargo xtask help` says how to install it. CI runs the last two once, and the rest on Linux, macOS and Windows, each on x86-64 and ARM64.

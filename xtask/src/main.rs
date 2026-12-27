@@ -1,5 +1,8 @@
 //! Repository checks. Run them with `cargo xtask check`.
 
+mod copies;
+
+use std::ffi::OsString;
 use std::path::Path;
 use std::process::{Command, ExitCode};
 
@@ -11,6 +14,8 @@ Usage: cargo xtask <command>
   check --no-licenses  The same without the last two. CI runs them once and not on
                        each system.
   features             Test the crates without each of their features
+  copies               Compare the changed copies in vendor/ with crates.io. CI runs
+                       it once a week. It needs curl and the network.
 
 `cargo deny` is a program of its own: cargo install --locked cargo-deny@0.22.2";
 
@@ -23,6 +28,7 @@ fn main() -> ExitCode {
         ["check"] => code().and_then(|()| features()).and_then(|()| licenses()),
         ["check", "--no-licenses"] => code(),
         ["features"] => features(),
+        ["copies"] => copies::run(root()),
         ["help" | "--help" | "-h"] => {
             println!("{USAGE}");
             Ok(())
@@ -74,14 +80,22 @@ fn licenses() -> Result<()> {
 }
 
 fn cargo(arguments: &str) -> Result<()> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent();
-    let status = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
+    let status = Command::new(cargo_path())
         .args(arguments.split(' '))
-        .current_dir(root.expect("xtask is a direct child of the root"))
+        .current_dir(root())
         .status()?;
     if status.success() {
         Ok(())
     } else {
         Err(format!("cargo {arguments} failed: {status}").into())
     }
+}
+
+fn cargo_path() -> OsString {
+    std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into())
+}
+
+fn root() -> &'static Path {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent();
+    root.expect("xtask is a direct child of the root")
 }

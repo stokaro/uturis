@@ -9,3 +9,7 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+# It reads what cargo and crates.io say about a crate.
+serde_json = "1"
