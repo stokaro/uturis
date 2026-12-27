@@ -1,5 +1,7 @@
 //! Looks at a file before the reader for XML gets it.
 
+use std::collections::HashSet;
+
 use uturis_base::Result;
 
 use super::{too_large_file, too_long};
@@ -12,8 +14,9 @@ const MOST_PARTS: usize = 1_000_000;
 /// entities, a few letters each.
 const MOST_LETTERS_OF_ENTITIES: usize = 8 << 20;
 const MOST_ENTITIES: usize = 100;
-/// The reader copies all prefixes of a parent for each element with a new one.
 const MOST_PREFIXES: usize = 10_000;
+/// For each element with a new prefix or format, the reader copies all prefixes of its parents.
+const MOST_COPIES: usize = 50_000_000;
 /// The reader looks through the prefixes for each name, and compares each attribute of an element
 /// with those before it. A comparison takes one or two nanoseconds.
 const MOST_COMPARISONS: usize = 200_000_000;
@@ -30,19 +33,25 @@ pub fn check(text: &str) -> Result<()> {
     let named = entities.copies.saturating_mul(text.matches('&').count());
     let letters = entities.longest.saturating_mul(named);
     let prefixes = entities.prefixes.saturating_mul(named);
-    let prefixes = prefixes.saturating_add(text.matches("xmlns:").count());
-    // Default namespace declarations also copy the entire prefix table.
-    let declarations = text
-        .matches("xmlns")
-        .count()
-        .saturating_add(entities.declarations.saturating_mul(named));
+    let mut different = HashSet::new();
+    let mut count = 0;
+    // One more than allowed is enough.
+    for name in text.split("xmlns:").skip(1).take(MOST_PREFIXES + 1) {
+        let end = name.find(|c: char| c.is_whitespace() || c == '=');
+        different.insert(&name[..end.unwrap_or(name.len())]);
+        count += 1;
+    }
+    let different = prefixes.saturating_add(different.len());
+    let prefixes = prefixes.saturating_add(count);
+    let formats = entities.formats.saturating_mul(named);
+    let formats = formats.saturating_add(text.matches("xmlns").count());
     let pairs = entities.pairs.saturating_mul(named);
     let pairs = pairs.saturating_add(pairs_of_attributes(text));
     let names = parts + text.matches(':').count();
     if parts > MOST_PARTS
         || letters > MOST_LETTERS_OF_ENTITIES
         || prefixes > MOST_PREFIXES
-        || declarations.saturating_mul(prefixes) > 8_000_000
+        || different.saturating_mul(formats) > MOST_COPIES
         || prefixes.saturating_mul(names) > MOST_COMPARISONS
         || pairs > MOST_COMPARISONS
     {
@@ -57,7 +66,8 @@ struct Entities {
     /// How many others can be inside of one, with those inside of these.
     copies: usize,
     prefixes: usize,
-    declarations: usize,
+    /// The prefixes, and the formats without a prefix.
+    formats: usize,
     pairs: usize,
 }
 
@@ -67,7 +77,7 @@ impl Entities {
             longest: 0,
             copies: 1,
             prefixes: 0,
-            declarations: 0,
+            formats: 0,
             pairs: 0,
         };
         for (index, (at, sign)) in text.match_indices("<!ENTITY").enumerate() {
@@ -82,33 +92,33 @@ impl Entities {
             let value = value.split(quote).next().unwrap_or_default();
             all.longest = all.longest.max(value.len());
             all.copies = all.copies.saturating_mul(1 + value.matches('&').count());
-            all.declarations += value.matches("xmlns").count();
             all.prefixes += value.matches("xmlns:").count();
+            all.formats += value.matches("xmlns").count();
             all.pairs += pairs_of_attributes(value);
         }
         Ok(all)
     }
 }
 
-/// How often the reader compares an attribute with another one of the same element.
+/// How often the reader compares an attribute with another one of the same element. A long name counts
+/// more.
 fn pairs_of_attributes(text: &str) -> usize {
     // A value cannot have the sign `<`, so each part here has at most one element.
     let tags = text.split('<').skip(1);
     let tags = tags.filter(|tag| !tag.starts_with(['/', '!', '?']));
     let pairs = tags.map(|tag| {
         let mut quote = None;
-        let mut count = 0_usize;
-        let mut names = 0_usize;
+        let (mut count, mut letters) = (0_usize, 0);
         for byte in tag.bytes() {
             match (quote, byte) {
                 (Some(end), byte) if byte == end => (quote, count) = (None, count + 1),
                 (None, b'"' | b'\'') => quote = Some(byte),
                 (None, b'>') => break,
-                (None, _) => names += 1,
+                (None, _) => letters += 1,
                 _ => {}
             }
         }
-        count.saturating_mul(count + names / 16) / 2
+        count * count / 2 + count * letters / 16
     });
     pairs.fold(0, usize::saturating_add)
 }

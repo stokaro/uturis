@@ -138,6 +138,7 @@ fn the_content_decides_the_format_and_only_tga_needs_a_hint() {
         let file = [&length[..], b"ftyp", names, b"heicavif"].concat();
         assert_eq!(Format::detect(&file, None), format, "{names:?}");
         match open(&file) {
+            Ok(_) if cfg!(feature = "heic") && format == Some(Format::Heic) => {}
             Err(Error::NotSupported { .. }) if format.is_some() => {}
             Err(Error::UnknownFormat) if format.is_none() => {}
             other => panic!("{names:?}: {other:?}"),
@@ -146,7 +147,8 @@ fn the_content_decides_the_format_and_only_tga_needs_a_hint() {
     for sample in common::samples() {
         assert!(sample.format.is_supported());
     }
-    assert!(!Format::Heic.is_supported() && !Format::Avif.is_supported());
+    assert_eq!(Format::Heic.is_supported(), cfg!(feature = "heic"));
+    assert!(!Format::Avif.is_supported());
     assert_eq!(Format::from_extension("HEIC"), Some(Format::Heic));
     assert_eq!(Format::from_extension("heif"), Some(Format::Heic));
     assert_eq!(Format::from_extension("avif"), Some(Format::Avif));

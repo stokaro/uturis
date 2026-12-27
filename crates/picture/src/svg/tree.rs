@@ -1,10 +1,8 @@
 //! Reads and draws a drawing with `usvg` and `resvg`.
 
-use std::collections::BTreeSet;
 use std::io::Cursor;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use data_url::DataUrl;
 use image::ExtendedColorType::Rgba8;
@@ -12,18 +10,16 @@ use image::ImageEncoder;
 use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 use resvg::tiny_skia::{Pixmap, Transform};
 use resvg::usvg::roxmltree::{self, Document, ParsingOptions};
-use resvg::usvg::{
-    self, Font, FontData, FontKey, FontResolver, FontdbResolver, ImageHrefResolver, ImageKind,
-    Options, Resolvers,
-};
+use resvg::usvg::{self, ImageHrefResolver, ImageKind, Options, Resolvers};
 use uturis_base::{Error, LimitKind, Limits, NotShown, Result, Stop};
 
 use super::cost::{self, Cost};
+use super::drawing::New;
 use super::elements::{self, DEEPEST, Elements};
-use super::fonts::FontSource;
+use super::letters::Letters;
 use super::plain::{self, Plain};
 use super::work::Work;
-use super::{DrawRequest, Fonts, UsualFont, WantedFonts, detect, too_deep, too_long, weight};
+use super::{DrawRequest, Fonts, WantedFonts, detect, too_deep, too_long, weight};
 use super::{write, xml};
 use crate::pixels::limit;
 use crate::{Picture, PictureFile, Pixels, Request};
@@ -86,10 +82,10 @@ pub fn open(
     stop.check()?;
 
     let mut work = Work::new(stop);
-    let elements = Elements::of(&document)?;
+    let elements = Elements::of(&document, &mut work)?;
     let sheets = plain::sheets(&elements, &mut work)?;
     let mut plain = plain::read(&elements, &sheets, &mut work)?;
-    weight::check(&mut plain, &mut work)?;
+    let weight = weight::check(&mut plain, &mut work)?;
     stop.check()?;
 
     let fonts = if plain.fonts.letters.is_empty() {
@@ -99,26 +95,22 @@ pub fn open(
     };
     stop.check()?;
     let pictures = Pictures::read(&plain, limits, stop)?;
-    let db = database(fonts);
-    let absent = remove_missing(&mut plain, &db, &mut work)?;
-    let resolver = Resolver {
-        fonts: FontdbResolver::new(move || db),
-        has_no_font: AtomicBool::new(false),
-        missing: Mutex::default(),
-        stop: stop.clone(),
-    };
-    let tree = read(&plain, &pictures, &resolver)?;
+    let letters = Letters::find(fonts, &plain.letters, stop, &mut work)?;
+    weight.check_fonts(letters.attempts())?;
+    let has_picture: Vec<_> = pictures.all.iter().map(Option::is_some).collect();
+    let text = write::write(&plain, &has_picture, &mut work)?;
+    let tree = read(&text, &pictures, &letters)?;
     stop.check()?;
     cost::check_lines(&tree)?;
     stop.check()?;
 
-    let missing = resolver.missing.into_inner().unwrap_or_default();
-    let has_no_font = resolver.has_no_font.into_inner();
+    let missing = letters.missing(&tree, &plain.letters);
+    plain.not_shown.parts += missing.capitals;
     let mut not_shown = std::mem::take(&mut plain.not_shown).into_list();
     let without_font: Vec<_> = plain
         .characters
         .iter()
-        .filter(|(c, _)| has_no_font || absent.contains(c) || missing.contains(c))
+        .filter(|(c, _)| missing.letters.contains(c))
         .collect();
     if !without_font.is_empty() {
         not_shown.push(NotShown::Characters {
@@ -164,9 +156,7 @@ fn with_namespace(document: &Document) -> Option<String> {
 }
 
 /// Gives the plain drawing to the library.
-fn read(plain: &Plain, pictures: &Pictures, resolver: &Resolver) -> Result<usvg::Tree> {
-    let is_there: Vec<_> = pictures.all.iter().map(Option::is_some).collect();
-    let text = write::write(plain, &is_there);
+fn read(text: &str, pictures: &Pictures, letters: &Letters) -> Result<usvg::Tree> {
     let resolvers = Resolvers {
         image_href: ImageHrefResolver {
             // The new file has only the number of a picture.
@@ -177,7 +167,7 @@ fn read(plain: &Plain, pictures: &Pictures, resolver: &Resolver) -> Result<usvg:
             // It would open a file.
             resolve_string: Box::new(|_, _, _| None),
         },
-        font: resolver,
+        font: letters,
     };
     let options = Options {
         // The new file has the same levels, and the references have been counted.
@@ -185,7 +175,7 @@ fn read(plain: &Plain, pictures: &Pictures, resolver: &Resolver) -> Result<usvg:
         ..Options::default()
     };
     let tree = catch(|| {
-        let document = Document::parse(&text).map_err(usvg::Error::ParsingFailed)?;
+        let document = Document::parse(text).map_err(usvg::Error::ParsingFailed)?;
         usvg::Tree::from_xmltree(&document, &options, &resolvers)
     });
     tree?.map_err(|error| match error {
@@ -249,147 +239,6 @@ fn catch<T>(work: impl FnOnce() -> T) -> Result<T> {
         .map_err(|_| Error::not_supported("an SVG that the library cannot handle"))
 }
 
-/// The shaper can stop searching at the first missing glyph of a run.
-/// Keep the original words for search and omit those glyphs only from the drawing.
-fn remove_missing(
-    plain: &mut Plain,
-    db: &fontdb::Database,
-    work: &mut Work,
-) -> Result<BTreeSet<char>> {
-    let mut missing: BTreeSet<_> = plain
-        .characters
-        .keys()
-        .copied()
-        .filter(|&c| has_form(c))
-        .collect();
-    for face in db.faces() {
-        if missing.is_empty() {
-            break;
-        }
-        work.pay(1000 + 100 * missing.len())?;
-        db.with_face_data(face.id, |bytes, index| {
-            if let Ok(font) = skrifa::FontRef::from_index(bytes, index) {
-                let map = skrifa::charmap::Charmap::new(&font);
-                missing.retain(|&c| map.map(c).is_none());
-            }
-        });
-    }
-    if !missing.is_empty() {
-        for element in &mut plain.elements {
-            for child in &mut element.children {
-                if let plain::Child::Text(text) = child {
-                    work.pay(text.len())?;
-                    text.retain(|c| !missing.contains(&c));
-                }
-            }
-        }
-    }
-    Ok(missing)
-}
-
-/// Chooses fonts, and remembers the characters that no font has.
-struct Resolver {
-    fonts: FontdbResolver,
-    has_no_font: AtomicBool,
-    missing: Mutex<BTreeSet<char>>,
-    stop: Stop,
-}
-
-impl FontResolver for Resolver {
-    fn select_font(&self, font: &Font) -> Option<FontKey> {
-        if self.stop.is_stopped() {
-            return None;
-        }
-        let key = self.fonts.select_font(font);
-        if key.is_none() {
-            self.has_no_font.store(true, Relaxed);
-        }
-        key
-    }
-
-    fn select_fallback(&self, c: char, font: &Font, used: &[FontKey]) -> Option<FontKey> {
-        // Each answer means a look into all fonts, so a character is searched once.
-        let is_missing = self
-            .missing
-            .lock()
-            .is_ok_and(|missing| missing.contains(&c));
-        if is_missing || self.stop.is_stopped() {
-            return None;
-        }
-        let key = self.fonts.select_fallback(c, font, used);
-        if key.is_none()
-            && has_form(c)
-            && let Ok(mut missing) = self.missing.lock()
-        {
-            missing.insert(c);
-        }
-        key
-    }
-
-    fn load(&self, key: FontKey) -> Option<FontData> {
-        self.fonts.load(key)
-    }
-}
-
-/// Signs that only say how others are joined or in which direction they go have no form.
-fn has_form(c: char) -> bool {
-    !c.is_control()
-        && !matches!(
-            c,
-            '\u{ad}'
-                | '\u{200b}'..='\u{200f}'
-                | '\u{202a}'..='\u{202e}'
-                | '\u{2060}'..='\u{206f}'
-                | '\u{fe00}'..='\u{fe0f}'
-                | '\u{feff}'
-                | '\u{e0100}'..='\u{e01ef}'
-        )
-}
-
-fn database(fonts: Fonts) -> fontdb::Database {
-    let mut database = fontdb::Database::new();
-    for source in fonts.sources {
-        let content = match source {
-            // The library would open the file again for each look. If it cannot be read, its
-            // characters are missing, and the result says so.
-            FontSource::File(path) => match std::fs::read(path) {
-                Ok(content) => Arc::new(content),
-                Err(_) => continue,
-            },
-            FontSource::Content(content) => content,
-        };
-        database.load_font_source(fontdb::Source::Binary(content));
-    }
-    for [wanted, family] in fonts.names {
-        let has = |face: &fontdb::FaceInfo, name: &str| {
-            let mut families = face.families.iter();
-            families.any(|(own, _)| own.eq_ignore_ascii_case(name))
-        };
-        if database.faces().any(|face| has(face, &wanted)) {
-            continue;
-        }
-        let faces: Vec<_> = database
-            .faces()
-            .filter(|it| has(it, &family))
-            .cloned()
-            .collect();
-        for mut face in faces {
-            face.families = vec![(wanted.clone(), fontdb::Language::English_UnitedStates)];
-            database.push_face_info(face);
-        }
-    }
-    for (usual, family) in fonts.usual {
-        match usual {
-            UsualFont::Serif => database.set_serif_family(family),
-            UsualFont::SansSerif => database.set_sans_serif_family(family),
-            UsualFont::Monospace => database.set_monospace_family(family),
-            UsualFont::Cursive => database.set_cursive_family(family),
-            UsualFont::Fantasy => database.set_fantasy_family(family),
-        }
-    }
-    database
-}
-
 /// The pictures inside of a drawing, read with the decoders of this crate.
 #[derive(Default)]
 struct Pictures {
@@ -417,7 +266,7 @@ impl Pictures {
             };
             pictures.all.push(picture);
         }
-        let used = plain.elements.iter().filter_map(|element| element.picture);
+        let used = plain.elements.iter().filter_map(New::picture);
         let missing = used.filter(|&picture| pictures.all[picture].is_none());
         pictures.missing = missing.count() as u32;
         Ok(pictures)

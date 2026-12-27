@@ -4,34 +4,48 @@ use uturis_base::{Result, Stop};
 
 use super::too_long;
 
-/// Each loop whose length comes from the file pays here, so none of them can keep the program busy.
-/// A step is a letter that is read, or an element that is compared.
-pub struct Work {
+/// Everything that reads the file of a stranger, or puts something into the new one, pays here:
+///
+/// - [`Elements`](super::elements::Elements) has the elements, attributes and texts of the file, and
+///   gives them out only for this.
+/// - [`New`](super::drawing::New) takes the values of the new file only for this.
+///
+/// So a new loop cannot forget to count. A step is a letter that is read, or something small that is
+/// compared, and takes a nanosecond or two. What stays in the memory costs more, see [`Work::keep`].
+pub struct Work<'a> {
     left: usize,
-    stop: Stop,
-    until_check: usize,
+    /// The steps until the next look at `stop`.
+    next_look: usize,
+    stop: &'a Stop,
 }
 
-impl Work {
-    /// A shared allowance for parsing, style resolution and counting references.
+impl<'a> Work<'a> {
+    /// Less than a second. The real drawing that needs most is far below a tenth of it.
     const ALL: usize = 300_000_000;
+    const BETWEEN_LOOKS: usize = 1_000_000;
 
-    pub fn new(stop: &Stop) -> Self {
+    pub fn new(stop: &'a Stop) -> Self {
         Self {
             left: Self::ALL,
-            stop: stop.clone(),
-            until_check: 0,
+            next_look: Self::BETWEEN_LOOKS,
+            stop,
         }
     }
 
+    /// For a copy of something in the file. All of them together have less than 60 MB.
+    pub fn keep(&mut self, bytes: usize) -> Result<()> {
+        self.pay(bytes.saturating_mul(5))
+    }
+
     pub fn pay(&mut self, steps: usize) -> Result<()> {
-        if steps >= self.until_check {
-            self.stop.check()?;
-            self.until_check = 32_768;
-        } else {
-            self.until_check -= steps;
-        }
         self.left = self.left.checked_sub(steps).ok_or_else(|| too_long(None))?;
+        match self.next_look.checked_sub(steps) {
+            Some(left) => self.next_look = left,
+            None => {
+                self.next_look = Self::BETWEEN_LOOKS;
+                self.stop.check()?;
+            }
+        }
         Ok(())
     }
 }
@@ -39,8 +53,7 @@ impl Work {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::svg::{elements::Elements, plain, sheet::Sheet, value, weight};
-    use resvg::usvg::roxmltree::Document;
+    use uturis_base::{Error, LimitKind};
 
     #[test]
     fn cancellation_is_checked_again_during_work() {
@@ -48,28 +61,21 @@ mod tests {
         let mut work = Work::new(&stop);
         work.pay(1).unwrap();
         stop.stop();
-        assert!(work.pay(32_768).is_err());
+        assert!(matches!(work.pay(Work::BETWEEN_LOOKS), Err(Error::Stopped)));
     }
 
     #[test]
-    fn expanded_values_and_selector_storage_use_the_allowance() {
-        let mut work = Work::new(&Stop::new());
-        work.left = 1000;
-        let names = [("--a".to_owned(), "x".repeat(200))].into();
-        assert!(value::resolved("var(--a)", &names, &mut work).is_err());
-        work.left = 5000;
-        assert!(Sheet::default().read("a,a,a{fill:red}", &mut work).is_err());
-    }
-
-    #[test]
-    fn each_mask_pays_for_its_parents() {
-        let xml = "<svg xmlns='http://www.w3.org/2000/svg'><g><g><mask/><mask/></g></g></svg>";
-        let document = Document::parse(xml).unwrap();
-        let elements = Elements::of(&document).unwrap();
-        let mut work = Work::new(&Stop::new());
-        let mut drawing = plain::read(&elements, &[], &mut work).unwrap();
-        // Five elements and only enough for one walk up the tree.
-        work.left = 5 * 300 + 300;
-        assert!(weight::check(&mut drawing, &mut work).is_err());
+    fn retained_bytes_and_processing_share_one_allowance() {
+        let stop = Stop::new();
+        let mut work = Work::new(&stop);
+        work.pay(Work::ALL - 5).unwrap();
+        work.keep(1).unwrap();
+        assert!(matches!(
+            work.pay(1),
+            Err(Error::Limit {
+                kind: LimitKind::WorkTime,
+                ..
+            })
+        ));
     }
 }
