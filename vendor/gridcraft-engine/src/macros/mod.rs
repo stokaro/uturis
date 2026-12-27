@@ -504,6 +504,3 @@ pub fn command_steps(steps: &[Step]) -> Vec<(String, &str, &Json)> {
     walk(steps, "", &mut out);
     out
 }
-
-#[cfg(test)]
-mod tests;

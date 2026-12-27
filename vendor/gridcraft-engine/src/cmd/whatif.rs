@@ -445,6 +445,3 @@ fn data_table(s: &mut Session, p: &Json) -> Result<Json> {
     })?;
     Ok(json!({"range": body.a1(), "cells": n, "mode": mode, "static": true}))
 }
-
-#[cfg(test)]
-mod tests;

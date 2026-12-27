@@ -28,7 +28,7 @@ This list has all code in the repository that comes from another project, with t
 | crates/last-font/fonts | stokaro/depaper, crates/processing/fonts | 020355f2c62be8fab8542db975f6794226a52b74 | OFL-1.1, Google and Red Hat, see LICENSE beside Liberation Serif | None |
 | vendor/craft-pdf | storytold/craft-libs, crates/pdf | c09cc994ba803972cbf7ae7f0c911035a6f43ce4 | MIT OR Apache-2.0 | Writer and link checks only, local Krilla |
 | vendor/krilla | storytold/craft-libs, vendor/krilla from krilla 0.8.2 at 3ffdf0588cf98050aad6edba51ca70162e1fb5b5 | c09cc994ba803972cbf7ae7f0c911035a6f43ce4 | MIT OR Apache-2.0 and CC0 for ICC | Renamed package, see README.craft.md |
-| vendor/gridcraft-engine | storytold/gridcraft, crates/engine | 75bd528a468fd42a1ad2855fd82a1d691c35bcec | MIT OR Apache-2.0 | Local sheet-pdf |
+| vendor/gridcraft-engine | storytold/gridcraft, crates/engine | 75bd528a468fd42a1ad2855fd82a1d691c35bcec | MIT OR Apache-2.0 | Local sheet-pdf, omit upstream test modules and avoid printing warnings in inline tests |
 | vendor/deckcraft-fonts, deckcraft-text, deckcraft-render | storytold/deckcraft, crates/fonts, text and render | d188f9f875820488b7f6bf67b1f32e23b11fd184 | MIT OR Apache-2.0 | Local last-font and direct dependencies on craft-font-catalog and craft-text |
 | vendor/wordcraft-pdf | storytold/wordcraft, crates/pdf | 500d00048df5347924bb2d1c4c3221568e957bfc | MIT OR Apache-2.0 | Local craft-pdf |
 | crates/office/LICENSE-IJG | jpeg-encoder 0.7.1 | crates.io release | IJG | License notice only |

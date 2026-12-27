@@ -624,7 +624,7 @@ mod tests {
         wb.names_mut().push(name("_sc_watch", "\"[\"\"A1\"\"]\""));
         let bytes = gridcraft_xlsx::write_xlsx(&wb).unwrap();
         let (back, warnings) = crate::io::open_bytes("data.xlsx", &bytes).unwrap();
-        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(warnings.is_empty());
         assert_eq!(get(&back, "blob").as_deref(), Some(text.as_str()));
         assert_eq!(get_json(&back, "watch"), Some(serde_json::json!(["A1"])));
 
@@ -643,7 +643,7 @@ mod tests {
         excel_limits_hold(&wb);
         let bytes = gridcraft_xlsx::write_xlsx(&wb).unwrap();
         let (back, warnings) = crate::io::open_bytes("data.xlsx", &bytes).unwrap();
-        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(warnings.is_empty());
         assert_eq!(get(&back, "odd").as_deref(), Some(text.as_str()));
         assert_eq!(get_json(&back, "json"), Some(json));
         assert_eq!(get(&back, "controls").as_deref(), Some(controls.as_str()));

@@ -253,6 +253,3 @@ fn guess_header(wb: &Workbook, sh: &Sheet, r: RangeRef) -> bool {
     }
     votes > 0
 }
-
-#[cfg(test)]
-mod tests;

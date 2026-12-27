@@ -1507,6 +1507,3 @@ pub fn cell(r: u32, c: u32) -> CellRef {
 // Observe real rollback rebuild calls without adding production state or timing assertions.
 #[cfg(test)]
 thread_local! { static GROUP_ROLLBACK_REBUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
-
-#[cfg(test)]
-mod tests;

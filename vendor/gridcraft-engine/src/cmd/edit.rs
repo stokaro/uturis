@@ -493,6 +493,3 @@ fn begin_edit(s: &mut Session, _: &Json) -> Result<Json> {
     s.ui_requests.push(crate::UiRequest::EditCell(None));
     ok()
 }
-
-#[cfg(test)]
-mod tests;

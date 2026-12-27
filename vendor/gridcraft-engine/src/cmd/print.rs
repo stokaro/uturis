@@ -505,6 +505,3 @@ fn page_setup(s: &mut Session, p: &Json) -> Result<Json> {
     let pr = s.doc()?.wb.sheet(si).map(|sh| sh.print.clone()).unwrap_or_default();
     Ok(serde_json::to_value(&pr).unwrap_or(Json::Null))
 }
-
-#[cfg(test)]
-mod tests;

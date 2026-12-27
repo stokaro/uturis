@@ -276,6 +276,3 @@ fn find_pivot(s: &Session, p: &Json) -> Result<(usize, usize)> {
     }
     Err(EngineError::Disabled("pivot".into(), "select a cell in a PivotTable (or pass `pivot`)".into()))
 }
-
-#[cfg(test)]
-mod tests;

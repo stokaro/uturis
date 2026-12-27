@@ -1319,8 +1319,6 @@ pub fn image_size(data: &[u8]) -> Option<(u32, u32)> {
     None
 }
 
-#[cfg(test)]
-mod tests;
 
 /// The separator delimited text uses: comma, semicolon or tab, picked as the CSV reader picks it
 /// when none is given (consistent field counts over its first records; comma when none fits).

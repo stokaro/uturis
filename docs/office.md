@@ -26,6 +26,10 @@ remove example and development targets, prefix the package with uturis-
 and set publish to false. Keep the original crate names as dependency aliases.
 
 * GridCraft engine uses our sheet-pdf so the caller need not patch gridcraft-pdf.
+  Copy the runtime modules. Leave the separate upstream test modules
+  (`tests.rs` and `tests/`) with their fixtures and development dependencies
+  in GridCraft. Run those in its own workspace at the pinned revision.
+  Inline stash tests assert that warnings are empty without printing them.
 * DeckCraft fonts takes the font from last-font. Its text and render crates
   must share that database type. Use craft-font-catalog and craft-text directly to avoid bringing in the application behavior and UI macros. Keep the font build script.
 * For Craft PDF, keep only the writer (`src/write.rs` and `src/write/print.rs`),
