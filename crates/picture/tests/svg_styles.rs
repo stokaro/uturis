@@ -129,7 +129,7 @@ fn rules_of_a_style_sheet_find_their_elements() {
         ),
         ("@layer a{rect{fill:red}}", true, 1),
         ("rect{fill:red}:where(#a){fill:blue}", true, 0),
-        ("rect{fill:red; & path{fill:blue}}", true, 1),
+        ("rect{fill:red; &amp; path{fill:blue}}", true, 1),
         ("rect{fill:red} @charset 'a';", true, 0),
         // These say that something can look different.
         ("rect:has(a){fill:red}", false, 1),
