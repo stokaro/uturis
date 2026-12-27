@@ -21,18 +21,10 @@ pub(crate) struct Decoded {
 impl Decoded {
     /// After damage, rows that were decoded before it was noticed can be wrong too. So nobody knows
     /// how many are missing. A strip or tile of a TIFF is there or not, and its rows can be counted.
-    ///
-    /// A decoder that `goes_on` after the damage shows rows behind it as well.
-    pub fn forget_counts(&mut self, goes_on: bool) {
+    pub fn forget_counts(&mut self) {
         for note in &mut self.notes {
-            if let Note::Rows {
-                missing, at_least, ..
-            } = note
-            {
+            if let Note::Rows { missing, .. } = note {
                 *missing = None;
-                if goes_on {
-                    *at_least = 0;
-                }
             }
         }
     }

@@ -103,22 +103,38 @@ pub(crate) fn decode(
         Ok(decoded) if !is_cut => {
             let error = Error::damaged("some bytes of the JPEG are at a wrong place");
             allow_gap(error, may_have_gaps)?;
-            return Ok(with_note(decoded, None));
+            return Ok(with_note(decoded, None, 0));
         }
-        Ok(decoded) if missing == Some(0) => return Ok(with_note(decoded, missing)),
+        Ok(decoded) if missing == Some(0) => return Ok(with_note(decoded, missing, 0)),
         // The passes that are there have a value for each pixel, but some passes can be missing.
         Ok(_) => {}
         Err(error) => allow_gap(error, may_have_gaps)?,
     }
-    if rest.is_some_and(|rest| rest.rows == head.height.into()) {
-        return Err(Error::damaged("no row of the JPEG can be read"));
+    let nothing = || Error::damaged("no row of the JPEG can be read");
+    if missing == Some(head.height.into()) {
+        return Err(nothing());
     }
     drop(source);
     // The decoder now fills what it cannot read with gray.
     let overlay = Overlay::new(&mut *input, Default::default(), &[]).fill(&scan.filled);
     let mut source = Source::new(overlay, stop);
     let (decoded, _) = decode_with(&mut source, &scan, size, limits, false);
-    Ok(with_note(source.settle(decoded)?, missing))
+    let decoded = source.settle(decoded)?;
+    // After a mistake, all rows behind it can be right, or none is.
+    let gray = gray_rows(&decoded.image);
+    if gray == decoded.image.height() {
+        return Err(nothing());
+    }
+    let at_least = rest.map_or(0, |rest| rest.rows.min(gray));
+    Ok(with_note(decoded, missing, at_least))
+}
+
+/// The rows at the end that have only the gray of the decoder for a part without data.
+fn gray_rows(image: &DynamicImage) -> u32 {
+    let row = image.width() as usize * usize::from(image.color().bytes_per_pixel());
+    let rows = image.as_bytes().rchunks_exact(row);
+    let gray = rows.take_while(|row| row.iter().all(|&byte| byte == 128));
+    gray.count() as u32
 }
 
 /// Whether all rows are there if the last two bytes are the last marker. In the middle of the data,
@@ -147,10 +163,10 @@ pub(crate) fn has_all_rows(source: &mut Source<'_>, size: u64, limits: &Limits) 
     }
 }
 
-fn with_note(mut decoded: Decoded, missing: Option<u32>) -> Decoded {
+fn with_note(mut decoded: Decoded, missing: Option<u32>, at_least: u32) -> Decoded {
     decoded.notes.push(Note::Rows {
         missing,
-        at_least: missing.unwrap_or(0),
+        at_least,
         why: None,
         instead: Instead::Gray,
     });
@@ -435,7 +451,7 @@ struct Scan {
     /// gets 0xff there, which a JPEG may have in front of each marker.
     filled: Vec<Range<u64>>,
     /// Whether such bytes can be a segment whose marker is damaged, or the end of a table that got
-    /// too long.
+    /// too long. Or the marker is still there, but of a kind that nobody uses.
     has_lost_bytes: bool,
 }
 
@@ -543,6 +559,9 @@ impl Scan {
                         components,
                     });
                 }
+                // Nobody uses these. The decoder goes over one, and it was another one before a byte
+                // of it got wrong.
+                0x02..=0xbf | 0xf0..=0xfd if !in_scan => self.has_lost_bytes = true,
                 _ => return Err(Error::damaged("a marker of the JPEG is at a wrong place")),
             }
             skip(reader, length.into())?;

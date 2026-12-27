@@ -43,10 +43,10 @@
 //! formats can give one. The result then says why rows are missing, and what it shows instead: gray
 //! for JPEG, and for PNG and TIFF white, or transparent pixels if there is alpha. It says how many
 //! rows are missing if the file is cut, and for a TIFF. In a damaged JPEG or PNG, rows that are shown
-//! can be wrong too, so there is no exact number. For a damaged PNG, `at_least` still counts the rows
-//! that are not shown. It is 0 for a damaged JPEG, also if its end is missing too, because the
-//! decoder goes on behind the damage. A program can use the number to refuse a picture that is almost
-//! empty.
+//! can be wrong too, so there is no exact number. But `at_least` still counts the rows at the end that
+//! are not shown: all behind the damage in a PNG, and in a JPEG those that stay gray, because its
+//! decoder can go on behind the damage. A program can use the number to refuse a picture that is
+//! almost empty. It is 0 for a progressive JPEG, and for one that is too large to be decoded whole.
 //!
 //! Some programs write bytes in front of a marker of a JPEG that do not belong there. As in libjpeg,
 //! they change nothing. There is a note if they are not all zeros and could belong to the picture:

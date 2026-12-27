@@ -177,7 +177,12 @@ fn a_cut_picture_shows_its_first_rows_if_the_caller_wants_them() {
             panic!("{format:?}: {:?}", part.not_shown);
         };
         assert!((150..280).contains(&missing), "{format:?}: {missing}");
-        assert_eq!(at_least(&part), missing);
+        // The last row of blocks in the JPEG is there in part.
+        let less = missing - at_least(&part);
+        assert!(
+            less == 0 || format == Format::Jpeg && less <= 16,
+            "{format:?}: {less}"
+        );
         for y in 0..640 - missing {
             for x in [0, 30, 60] {
                 assert_eq!(at(&part, x, y), at(&whole, x, y), "{format:?} {x} {y}");
@@ -324,14 +329,22 @@ fn a_jpeg_segment_without_its_marker_is_named() {
     let image = DynamicImage::from(picture(61, 90).to_rgb8());
     let bytes = encode(&image, ImageFormat::Jpeg);
     let whole = decode(&bytes, &Request::full()).unwrap();
-    for place in segments(&bytes) {
+    // Also the first one. It says nothing about the picture.
+    let places = std::iter::once(2).chain(segments(&bytes));
+    let first_bytes = segments(&bytes).into_iter().map(|place| (place, 0x7f));
+    // The marker is there, but it is one that nobody uses.
+    let second_bytes = places.flat_map(|place| [(place + 1, 0xa0), (place + 1, 0xf5)]);
+    for (place, wrong) in first_bytes.chain(second_bytes) {
         let mut damaged = bytes.clone();
-        damaged[place] = 0x7f;
+        damaged[place] = wrong;
         let strict = decode(&damaged, &Request::full()).err();
         assert!(matches!(strict, Some(Error::Damaged { .. })), "{strict:?}");
-        if let Ok(picture) = decode(&damaged, &Request::full().with_gaps()) {
+        let shown = decode(&damaged, &Request::full().with_gaps());
+        assert!(shown.is_ok() || place != 3, "{shown:?}");
+        if let Ok(picture) = shown {
             assert_eq!(size(&picture), size(&whole));
             assert_eq!(rows(&picture), Some((None, Gap::Damaged)), "{place}");
+            assert!(place != 3 || picture.pixels == whole.pixels);
         }
     }
 }
@@ -423,13 +436,54 @@ fn a_jpeg_that_is_damaged_and_cut_does_not_count_rows_that_are_there() {
         assert!(at_least(&picture) <= wrong, "{}: {wrong}", what());
         assert_eq!(rows(&picture).unwrap().1, Gap::EndMissing, "{}", what());
         shown += 1;
-        goes_on += usize::from(at_least(&picture) == 0 && wrong < height * 9 / 10);
+        goes_on += usize::from(rows(&picture).unwrap().0.is_none() && wrong < height * 9 / 10);
     }
     assert!(shown > 300 && goes_on > 15, "{shown} {goes_on}");
     // Without the damage, there is still a number.
     let cut = decode(&bytes[..bytes.len() / 2], &Request::full().with_gaps()).unwrap();
-    assert_eq!(at_least(&cut), differ(&cut));
-    assert_eq!(rows(&cut).unwrap().0, Some(at_least(&cut)));
+    let missing = rows(&cut).unwrap().0.unwrap();
+    assert!((missing - 8..=missing).contains(&at_least(&cut)));
+    assert!((at_least(&cut)..=missing).contains(&differ(&cut)));
+}
+
+/// The first mistake says nothing about the rows behind it.
+#[test]
+fn a_jpeg_with_damage_in_its_first_rows_shows_the_others() {
+    let (width, height) = (160, 400);
+    let bytes = jpeg_with_restarts(width, height);
+    let whole = decode(&bytes, &Request::full()).unwrap();
+    let data = *segments(&bytes).last().unwrap() + 10;
+    let (mut named, mut refused) = (0, 0);
+    for place in data..data + 40 {
+        for bit in 0..8 {
+            let mut damaged = bytes.clone();
+            damaged[place] ^= 1 << bit;
+            let Ok(picture) = decode(&damaged, &Request::full().with_gaps()) else {
+                // The wrong byte made a marker.
+                refused += 1;
+                continue;
+            };
+            let is_right = |y: &u32| (0..width).all(|x| at(&picture, x, *y) == at(&whole, x, *y));
+            let right = (0..height).filter(is_right).count() as u32;
+            // A wrong byte can also end the picture.
+            assert!(
+                right >= height - 24 || at_least(&picture) >= height - 8,
+                "bit {bit} of {place}: {right} {:?}",
+                picture.not_shown
+            );
+            named += usize::from(rows(&picture) == Some((None, Gap::Damaged)));
+        }
+    }
+    assert!(named > 10 && refused < 10, "{named} {refused}");
+    // Here nothing is left except the first bytes.
+    let head = &bytes[..data + 2];
+    for rest in [&[0; 5000][..], &[]] {
+        let file = [head, rest, &[0xff, 0xd9]].concat();
+        match decode(&file, &Request::full().with_gaps()) {
+            Ok(picture) => assert!(at_least(&picture) >= height - 16, "{picture:?}"),
+            Err(error) => assert!(matches!(error, Error::Damaged { .. }), "{error:?}"),
+        }
+    }
 }
 
 /// Otherwise the places could fill the memory.
@@ -510,11 +564,16 @@ fn a_number_of_missing_rows_is_never_too_small() {
             // The other number is never too large.
             let lost = at_least(&picture);
             most = most.max(lost);
-            if name.starts_with("PNG") {
-                let mut empty =
+            let empty = match name {
+                "TIFF" => None,
+                "JPEG" => Some([128, 128, 128, 255]),
+                _ => Some([255; 4]),
+            };
+            if let Some(empty) = empty {
+                let mut rows =
                     (height - lost..height).flat_map(|y| (0..width).map(move |x| (x, y)));
                 assert!(
-                    empty.all(|(x, y)| at(&picture, x, y) == [255; 4]),
+                    rows.all(|(x, y)| at(&picture, x, y) == empty),
                     "{name}: {place}"
                 );
             }
@@ -531,8 +590,7 @@ fn a_number_of_missing_rows_is_never_too_small() {
         }
         assert!(shown > 10, "{name}: {shown}");
         assert_eq!(numbers > 0, name == "TIFF", "{name}: {numbers}");
-        // The JPEG decoder goes on behind the damage.
-        assert_eq!(most > 0, name != "JPEG", "{name}: {most}");
+        assert!(most > 0, "{name}");
     }
 }
 

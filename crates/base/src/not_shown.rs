@@ -14,8 +14,9 @@ pub enum NotShown {
         /// How many, if the decoder can tell. They are rows of the file, before it is turned or
         /// made smaller. With 0, only something after the last row is wrong.
         missing: Option<u32>,
-        /// So many are missing for sure. This is the same number if `missing` is known. Without it,
-        /// this can be 0, and rows that the result shows can be wrong.
+        /// So many are missing for sure. It is the same number as `missing`, or a smaller one if some
+        /// rows of a JPEG are there in part. Without `missing`, rows that the result shows can be
+        /// wrong.
         at_least: u32,
         why: Gap,
         /// What the result has at their place.
