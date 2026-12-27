@@ -55,6 +55,9 @@ fn a_value_that_nobody_knows_does_not_replace_another_one() {
         ("fill='red' style='--a:var(--a);fill:var(--a)'", "red", 1),
         ("fill='red' style='fill:oklch(60% .2 140)'", "red", 1),
         ("fill='red' style='fill:'", "red", 0),
+        // Programs write a second color for viewers that know it.
+        ("style='fill:red;fill:color(display-p3 1 0 0)'", "red", 0),
+        ("style='fill:color(display-p3 1 0 0);fill:red'", "red", 0),
         // The newer forms of old colors.
         ("fill='rgb(255 0 0)'", "red", 0),
         ("fill='rgb(255 0 0 / 50%)'", "rgba(255, 0, 0, .5)", 0),
@@ -128,6 +131,22 @@ fn rules_of_a_style_sheet_find_their_elements() {
             0,
         ),
         ("@layer a{rect{fill:red}}", true, 0),
+        ("rect{fill:red} @layer a{#a{fill:green}}", true, 0),
+        ("@layer a{#a{fill:green}} @layer b{rect{fill:red}}", true, 0),
+        (
+            "@layer b,a; @layer a{rect{fill:red}} @layer b{#a{fill:green}}",
+            true,
+            0,
+        ),
+        (
+            "@layer a{rect{fill:red!important}} @layer b{#a{fill:green!important}} \
+             #a{fill:green!important}",
+            true,
+            0,
+        ),
+        // The inside of `:where()` does not make a rule stronger.
+        ("rect:where(#a){fill:green} rect{fill:red}", true, 0),
+        ("rect:is(#a){fill:red} rect.x{fill:green}", true, 0),
         ("rect{fill:red} @charset 'a';", true, 0),
         // These say that something can look different.
         ("rect:has(a){fill:red}", false, 1),
@@ -138,6 +157,8 @@ fn rules_of_a_style_sheet_find_their_elements() {
         ("rect,,circle{fill:red}", true, 1),
         ("@media (min-width:9px){rect{fill:red}}", false, 1),
         ("@supports (a:b){rect{fill:red}}", false, 1),
+        ("g{rect{fill:red}}", false, 1),
+        ("rect{fill:red;&amp;:hover{fill:blue}}", true, 1),
     ] {
         let text = format!(
             "<style>{}</style><g><path/><circle/>\
@@ -177,6 +198,24 @@ fn a_style_can_have_the_size_and_the_place_of_a_form() {
             "<path d='M0 0H50V50z'/>",
             0,
         ),
+        (
+            "<svg style='width:50px;height:50px'><rect width='90' height='90' fill='red'/></svg>",
+            RECT,
+            0,
+        ),
+        // The size of a `use` is only an attribute.
+        (
+            "<symbol id='a' viewBox='0 0 9 9'><rect width='9' height='9' fill='red'/></symbol>\
+             <use href='#a' width='50' height='50' style='width:9px;height:9px'/>",
+            RECT,
+            0,
+        ),
+        (
+            &rect("fill='red' transform='scale(.5)' style='transform:none'"),
+            RECT,
+            0,
+        ),
+        (&rect("style='display:NONE'"), "", 0),
     ]);
 }
 
@@ -197,6 +236,7 @@ fn what_looks_different_has_a_note() {
         ),
         (&rect("fill='red' style='clip-path:circle(9px)'"), RECT, 1),
         (&rect("fill='red' style='rotate:45deg'"), RECT, 1),
+        (&rect("fill='red' style='all:revert-layer'"), RECT, 1),
         (
             &rect("fill='red' style='backdrop-filter:blur(5px)'"),
             RECT,
@@ -220,6 +260,48 @@ fn what_looks_different_has_a_note() {
     };
     assert_eq!(text("style='text-transform:uppercase'"), parts(1));
     assert_eq!(text("rotate='5 9'"), []);
+    assert_eq!(text("style='text-orientation:upright'"), parts(1));
+    // The library draws each line in the color of the text.
+    for (line, count) in [
+        ("text-decoration:underline", 0),
+        ("text-decoration:none solid rgb(0, 0, 0)", 0),
+        ("text-decoration:underline solid", 0),
+        ("text-decoration:underline wavy", 1),
+        (
+            "text-decoration-line:underline;text-decoration-color:red",
+            1,
+        ),
+        (
+            "fill:red;text-decoration-line:underline;text-decoration-color:red",
+            0,
+        ),
+        // As Inkscape writes each text.
+        (
+            "text-decoration-line:none;text-decoration-style:solid;text-decoration-color:#123456",
+            0,
+        ),
+    ] {
+        let wanted = if count > 0 { parts(count) } else { Vec::new() };
+        assert_eq!(text(&format!("style='{line}'")), wanted, "{line}");
+    }
+    let line = |style: &str| {
+        draw(
+            &square(&format!("<text y='50' style='{style}'>a</text>")),
+            100,
+        )
+    };
+    let underlined = line("text-decoration:underline").unwrap();
+    for style in [
+        "text-decoration-line:underline",
+        "text-decoration:none;text-decoration-line:underline",
+    ] {
+        assert!(line(style).unwrap().pixels == underlined.pixels, "{style}");
+    }
+    // This font has no small capitals, so the letters stay small.
+    for style in ["font-variant:small-caps", "font-variant-caps:small-caps"] {
+        assert_eq!(text(&format!("style='{style}'")), parts(1), "{style}");
+    }
+    assert_eq!(text("style='font-variant-caps:normal'"), []);
 }
 
 /// A name with a prefix belongs to another format, and `space` alone means nothing.
@@ -275,9 +357,39 @@ fn a_reference_that_leads_nowhere_changes_nothing() {
     ] {
         check(&[(&rect(&format!("fill='red' {attribute}")), RECT, 0)]);
     }
-    // This one is there, and is no filter.
-    let text = format!("<g id='a'/>{}", rect("fill='red' filter='url(#a)'"));
-    check(&[(&text, RECT, 0)]);
+    // These are there, and of another kind.
+    for attribute in ["filter", "mask", "clip-path", "marker-start"] {
+        let rect = rect(&format!("fill='red' {attribute}='url(#a)'"));
+        check(&[(
+            &format!("<defs><circle id='a' r='9'/></defs>{rect}"),
+            RECT,
+            0,
+        )]);
+    }
+    // Browsers draw a marker only on a line, a path, and the two forms with points.
+    let marker = "<marker id='a'><circle r='9'/></marker>";
+    for form in [RECT, "<circle cx='50' cy='50' r='40'/>"] {
+        let marked = format!("{marker}<g style='marker:url(#a)'>{form}</g>");
+        check(&[(&marked, form, 0)]);
+    }
+    let marked = format!("{marker}<g style='marker:url(#a)'><path d='M9 9H50'/></g>");
+    assert!(common::svg::painted(&draw(&square(&marked), 100).unwrap()) > 0);
+    let circle = "<defs><circle id='a' r='9'/></defs>";
+    check(&[
+        (&format!("{circle}{}", rect("fill='url(#a) red'")), RECT, 0),
+        (&format!("{circle}{}", rect("fill='url(#a)'")), "", 0),
+    ]);
+}
+
+/// An address can write a letter as a number.
+#[test]
+fn a_name_can_have_other_letters() {
+    let gradient = "<linearGradient id='ä b'><stop stop-color='red'/></linearGradient>";
+    for name in ["ä b", "%C3%A4%20b", "%c3%a4 b"] {
+        let rect = rect(&format!("fill=\"url('#{name}')\""));
+        check(&[(&format!("{gradient}{rect}"), RECT, 0)]);
+    }
+    check(&[(&rect("fill='url(#%C3) red'"), RECT, 0)]);
 }
 
 #[test]

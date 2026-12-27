@@ -8,6 +8,9 @@ use std::str::FromStr;
 
 use svgtypes::{Color, FilterValueListParser, Length, LengthListParser, Number, PaintOrder};
 use svgtypes::{Transform, TransformOrigin};
+use uturis_base::Result;
+
+use super::work::Work;
 
 /// A property that can be an attribute, or in a style.
 #[derive(Debug)]
@@ -37,6 +40,7 @@ enum Kind {
     Filter,
     Families,
     Decoration,
+    Display,
     Order,
     Transform,
     Origin,
@@ -91,7 +95,7 @@ static PROPERTIES: [Property; 60] = [
     property("color-interpolation", Kind::Words(COLOR_SPACES)),
     property("color-interpolation-filters", Kind::Words(COLOR_SPACES)),
     property("direction", Kind::Words(&["ltr", "rtl"])),
-    property("display", Kind::Text),
+    property("display", Kind::Display),
     property("dominant-baseline", Kind::Words(BASELINES)),
     property("fill", Kind::Paint),
     property("fill-opacity", Kind::Share),
@@ -148,6 +152,7 @@ static PROPERTIES: [Property; 60] = [
 /// These change what a person sees, and nothing here knows them. Without this list, a file with one
 /// of them would look different without a word.
 const OTHERS: &[&str] = &[
+    "all",
     "backdrop-filter",
     "clip",
     "mask-border",
@@ -156,6 +161,7 @@ const OTHERS: &[&str] = &[
     "offset-path",
     "rotate",
     "scale",
+    "text-orientation",
     "text-shadow",
     "text-transform",
     "transform-box",
@@ -165,6 +171,24 @@ const OTHERS: &[&str] = &[
     "-webkit-mask-image",
     "-webkit-text-stroke",
 ];
+
+/// How the line under or through a text looks. They say something only if there is one.
+pub const LINES: [&str; 3] = [
+    "text-decoration-color",
+    "text-decoration-style",
+    "text-decoration-thickness",
+];
+
+/// The library knows some properties only as a whole, and others only by the name of the part that it
+/// draws.
+pub fn usual_name(name: &str) -> &str {
+    match name {
+        "background" => "background-color",
+        "font-variant-caps" => "font-variant",
+        "text-decoration-line" => "text-decoration",
+        name => name,
+    }
+}
 
 /// A property with this name, if the library knows it.
 pub fn property_of(name: &str) -> Option<&'static Property> {
@@ -179,7 +203,7 @@ pub fn is_missed(name: &str, value: &str, is_attribute: bool) -> bool {
         && OTHERS.contains(&name)
         && !matches!(
             value,
-            "none" | "auto" | "initial" | "unset" | "normal" | "view-box"
+            "none" | "auto" | "initial" | "unset" | "normal" | "view-box" | "mixed"
         )
 }
 
@@ -227,6 +251,12 @@ impl<'a> Link<'a> {
 pub enum Understood<'a> {
     /// It goes into the file like this.
     Value(Cow<'a, str>),
+    /// The same, but the library does not know all of it.
+    InPart(Cow<'a, str>),
+    /// It changes nothing.
+    Nothing,
+    /// The paint of the element that shows this one.
+    Context(&'static str),
     /// It refers to something. Behind that can be a color for the case that it is missing.
     Link(Link<'a>, Option<Cow<'a, str>>),
 }
@@ -278,16 +308,27 @@ impl Property {
             Kind::Families => as_it_is(!value.contains('(')),
             Kind::Decoration => {
                 let known = ["none", "underline", "overline", "line-through"];
-                let words: Vec<_> = value
-                    .split_ascii_whitespace()
-                    .filter(|word| known.contains(word))
-                    .collect();
-                (!words.is_empty()).then(|| Understood::Value(words.join(" ").into()))
+                let words = value.split_ascii_whitespace();
+                let (lines, others): (Vec<_>, Vec<_>) = words.partition(|it| known.contains(it));
+                let usual = |it: &&str| is_usual_line(it);
+                let text = lines.join(" ").into();
+                match lines.as_slice() {
+                    [] => None,
+                    ["none", ..] => Some(Understood::Value(text)),
+                    _ if others.iter().all(usual) => Some(Understood::Value(text)),
+                    _ => Some(Understood::InPart(text)),
+                }
+            }
+            Kind::Display => {
+                (!value.contains('(')).then(|| Understood::Value(value.to_ascii_lowercase().into()))
             }
             Kind::Order => as_it_is(PaintOrder::from_str(value).is_ok()),
             Kind::Transform => {
-                if value == "none" || Transform::from_str(value).is_ok() {
-                    return as_it_is(value != "none");
+                if value == "none" {
+                    return Some(Understood::Nothing);
+                }
+                if Transform::from_str(value).is_ok() {
+                    return as_it_is(true);
                 }
                 // In a style, places have `px` and angles have `deg`.
                 let plain = value.replace("px", "").replace("deg", "");
@@ -298,6 +339,14 @@ impl Property {
             Kind::Text => as_it_is(!value.contains('(')),
         }
     }
+}
+
+/// Whether the library draws a line under a text like this, and in the color of the text.
+pub fn is_usual_line(look: &str) -> bool {
+    matches!(
+        look,
+        "auto" | "currentcolor" | "from-font" | "initial" | "solid" | "unset"
+    )
 }
 
 /// The value of a property that `initial` stands for. Empty if no value says the same, and nothing if
@@ -339,8 +388,11 @@ fn paint(value: &str) -> Option<Understood<'_>> {
         };
         return Some(Understood::Link(link, fallback));
     }
-    if matches!(value, "none" | "context-fill" | "context-stroke") {
-        return Some(Understood::Value(value.into()));
+    match value {
+        "none" => return Some(Understood::Value(value.into())),
+        "context-fill" => return Some(Understood::Context("context-fill")),
+        "context-stroke" => return Some(Understood::Context("context-stroke")),
+        _ => {}
     }
     color(value).map(Understood::Value)
 }
@@ -377,40 +429,49 @@ fn color(value: &str) -> Option<Cow<'_, str>> {
 /// Puts the values of `var()` and `light-dark()` in their places. Nothing if one is not known.
 ///
 /// `known` gives the value of a name such as `--color`.
-pub fn resolved<'a>(
+pub fn resolved<'a, 'k>(
     value: &'a str,
-    known: &dyn Fn(&str) -> Option<String>,
-) -> Option<Cow<'a, str>> {
+    known: impl Fn(&str) -> Option<&'k str>,
+    work: &mut Work,
+) -> Result<Option<Cow<'a, str>>> {
     /// A value can lead to another one.
     const DEEPEST: usize = 10;
     /// Each step can make the value longer.
     const LONGEST: usize = 10_000;
     let mut value = Cow::Borrowed(value);
     for _ in 0..DEEPEST * 10 {
+        work.pay(value.len())?;
         let (at, name) = match (value.find("var("), value.find("light-dark(")) {
             (Some(var), Some(both)) if both < var => (both, "light-dark("),
             (Some(var), _) => (var, "var("),
             (None, Some(both)) => (both, "light-dark("),
-            (None, None) => return Some(value),
+            (None, None) => return Ok(Some(value)),
         };
         let inside = &value[at + name.len()..];
-        let end = end_of(inside, ")")?;
+        let Some(end) = end_of(inside, ")") else {
+            return Ok(None);
+        };
         let (first, second) = match end_of(&inside[..end], ",") {
             Some(comma) => (&inside[..comma], Some(&inside[comma + 1..end])),
             None => (&inside[..end], None),
         };
-        let new = if name == "var(" {
-            known(first.trim_ascii()).or_else(|| second.map(|it| it.trim_ascii().to_owned()))?
-        } else {
-            first.trim_ascii().to_owned()
+        let new = match name {
+            "var(" => known(first.trim_ascii()).or(second),
+            _ => Some(first),
         };
-        if value.len() + new.len() > LONGEST {
-            return None;
-        }
+        // The length comes before the copy.
+        let Some(new) = new
+            .map(str::trim_ascii)
+            .filter(|new| value.len() + new.len() <= LONGEST)
+        else {
+            return Ok(None);
+        };
+        work.pay(100)?;
+        work.keep(value.len() + new.len())?;
         let after = &inside[end + 1..];
-        value = format!("{}{new}{after}", &value[..at]).into();
+        value = [&value[..at], new, after].concat().into();
     }
-    None
+    Ok(None)
 }
 
 /// Where the first of these signs is that does not stand in quotation marks or in brackets.
@@ -456,7 +517,7 @@ mod tests {
     fn the_documentation_names_each_property() {
         let documentation = include_str!("../lib.rs");
         let names = PROPERTIES.iter().map(|property| property.name);
-        for name in names.chain(OTHERS.iter().copied()) {
+        for name in names.chain(OTHERS.iter().copied()).chain(LINES) {
             assert!(documentation.contains(&format!("`{name}`")), "{name}");
         }
     }

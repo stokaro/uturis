@@ -6,10 +6,14 @@
 //!
 //! [decision record]: https://github.com/stokaro/uturis/blob/main/docs/svg.md
 
+use std::collections::BTreeSet;
+
 use uturis_base::Result;
 
+use super::drawing::{Child, New, Value};
 use super::elements::DEEPEST;
-use super::plain::{Child, New, Plain};
+use super::plain::Plain;
+use super::work::Work;
 use super::{MOST_STEPS, numbers, too_deep, too_large, too_long};
 
 /// The steps, see [`MOST_STEPS`]. The numbers come from measurements. The library also needs about
@@ -43,6 +47,9 @@ struct Weight {
     steps: f64,
     /// Each of them reads the values again that it inherits.
     elements: f64,
+    /// The values `context-fill` and `context-stroke`. Each of them gets a copy of a paint that
+    /// stands at an element further out, for example at the line with a marker.
+    contexts: f64,
     /// Those of all lines. Each of them can have a marker.
     points: f64,
     /// The gradients, patterns, masks, clip paths and filters that are used.
@@ -50,24 +57,43 @@ struct Weight {
     letters: f64,
     /// The parts of a text between two elements.
     spans: f64,
+    /// The steps to put all texts together once more.
+    again: f64,
+}
+
+impl Weight {
+    /// Adds something that is drawn inside of this one.
+    fn add(&mut self, other: Self) {
+        self.steps += other.steps;
+        self.elements += other.elements;
+        self.contexts += other.contexts;
+        self.points += other.points;
+        self.links += other.links;
+        self.letters += other.letters;
+        self.spans += other.spans;
+        self.again += other.again;
+    }
 }
 
 /// How many copies of a thing an element needs that refers to it.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Spread {
-    /// One, such as a mask.
+enum Spread {
+    /// One, such as a mask. The elements inside do not inherit it.
     Once,
     /// One for each element inside of it, because they inherit the property.
     Elements,
     /// One for each point of their lines.
     Points,
+    /// One for each element inside of it, and for each that asks for the paint of these.
+    Paint,
 }
 
 impl Spread {
-    pub fn of(property: &str) -> Self {
-        match property {
+    fn of(name: &str) -> Self {
+        match name {
+            "clip-path" | "filter" | "href" | "mask" => Self::Once,
+            "fill" | "stroke" => Self::Paint,
             "marker-mid" => Self::Points,
-            "clip-path" | "filter" | "mask" => Self::Once,
             _ => Self::Elements,
         }
     }
@@ -75,27 +101,51 @@ impl Spread {
 
 /// An error if the library would need too long to read this drawing. Also removes each reference that
 /// leads back to where it is, because the library follows some of them to its deepest level.
-pub fn check(plain: &mut Plain) -> Result<()> {
+pub fn check(plain: &mut Plain, work: &mut Work) -> Result<Reading> {
     let mut scale = Scale {
         elements: &plain.elements,
         known: vec![Known::New; plain.elements.len()],
-        circles: Vec::new(),
+        circles: BTreeSet::new(),
+        work,
     };
     // First what is drawn, in the order of the library. The rest needs only its place in the memory.
     let mut all = scale.of(0, 0)?;
     for index in 0..plain.elements.len() {
         if matches!(scale.known[index], Known::New) {
-            all.steps += scale.of(index, 0)?.steps;
+            let other = scale.of(index, 0)?;
+            all.steps += other.steps;
+            all.again += other.again;
         }
     }
     let circles = scale.circles;
-    if all.steps + all.links.powi(2) * PAIR_OF_LINKS > MOST_STEPS {
-        return Err(too_long(Some(all.steps)));
-    }
+    let steps = all.steps + all.links.powi(2) * PAIR_OF_LINKS;
+    limited(steps)?;
     // What a file means that shows itself inside of itself, nobody knows.
     plain.not_shown.parts += circles.len() as u32;
     for (element, target) in circles {
         plain.elements[element].forget(target);
+    }
+    let again = all.again;
+    Ok(Reading { steps, again })
+}
+
+/// What it costs to read a drawing.
+pub struct Reading {
+    steps: f64,
+    again: f64,
+}
+
+impl Reading {
+    /// The library puts a text together again with each font that it tries for a missing letter.
+    pub fn check_fonts(&self, fonts: usize) -> Result<()> {
+        limited(self.steps + self.again * fonts as f64)
+    }
+}
+
+/// An error if these are too many steps.
+fn limited(steps: f64) -> Result<()> {
+    if steps > MOST_STEPS {
+        return Err(too_long(Some(steps)));
     }
     Ok(())
 }
@@ -108,11 +158,12 @@ enum Known {
     Done(Weight),
 }
 
-struct Scale<'a> {
+struct Scale<'a, 'w, 's> {
     elements: &'a [New],
     known: Vec<Known>,
     /// An element, and the one that it refers to, although it is a part of that.
-    circles: Vec<(usize, usize)>,
+    circles: BTreeSet<(usize, usize)>,
+    work: &'w mut Work<'s>,
 }
 
 /// Whether the library draws it only where something refers to it.
@@ -131,109 +182,83 @@ fn is_store(name: &str) -> bool {
     )
 }
 
-impl Scale<'_> {
+impl Scale<'_, '_, '_> {
     /// `level` counts the elements and the references on the way here.
     fn of(&mut self, index: usize, level: u32) -> Result<Weight> {
         if level > DEEPEST {
             return Err(too_deep());
         }
         self.known[index] = Known::Open;
+        self.work.pay(50)?;
         let element = &self.elements[index];
-        let is_small = matches!(element.name, "stop") || element.name.starts_with("fe");
+        let name = element.name();
+        let is_small = name == "stop" || name.starts_with("fe");
         let mut weight = Weight {
             steps: if is_small { SMALL_ELEMENT } else { ELEMENT },
             elements: 1.0,
             ..Weight::default()
         };
-        if matches!(element.name, "circle" | "ellipse" | "rect") {
+        if matches!(name, "circle" | "ellipse" | "rect") {
             weight.steps += 16.0 * CURVE;
         }
-        // The values that each element inside can read again.
-        let mut letters = 0;
-        for (name, value) in element.attributes.iter().chain(&element.styles) {
-            match *name {
-                "d" | "path" => {
-                    let path = numbers::path(value).ok_or_else(too_large)?;
-                    weight.points += path.points;
-                    weight.steps += path.curves * CURVE + value.len() as f64 * LETTER_OF_A_PATH;
-                }
-                "points" => {
+        for entry in element.entries(self.work)? {
+            if let ("d" | "path" | "points", Value::Text(text)) = (entry.name, &entry.value) {
+                self.work.pay(text.len())?;
+                weight.steps += text.len() as f64 * LETTER_OF_A_PATH;
+                if entry.name == "points" {
                     // At most, because a number can begin without a space before it.
-                    let starts = value.matches([' ', ',', '\n', '\t', '\r', '-', '+', '.']);
+                    let starts = text.matches([' ', ',', '\n', '\t', '\r', '-', '+', '.']);
                     weight.points += (starts.count() + 1) as f64 / 2.0;
-                    weight.steps += value.len() as f64 * LETTER_OF_A_PATH;
+                } else {
+                    let path = numbers::path(text).ok_or_else(too_large)?;
+                    weight.points += path.points;
+                    weight.steps += path.curves * CURVE;
                 }
-                _ => letters += value.len(),
-            }
-            if *name == "filter" {
-                // Each function in the list becomes a filter.
-                weight.links += value.matches('(').count() as f64;
             }
         }
-        for child in &element.children {
+        let children = element.children(self.work)?;
+        for child in children {
             match child {
                 Child::Text(text) => {
+                    self.work.pay(text.len())?;
                     weight.letters += text.chars().count() as f64;
                     weight.spans += 1.0;
                 }
-                Child::Element(child) => {
-                    let is_store = is_store(self.elements[*child].name);
-                    if is_store || matches!(self.known[*child], Known::Done(_)) {
-                        // It is drawn only where another element refers to it.
-                        continue;
-                    }
-                    let child = self.of(*child, level + 1)?;
-                    weight.steps += child.steps;
-                    weight.elements += child.elements;
-                    weight.points += child.points;
-                    weight.links += child.links;
-                    weight.letters += child.letters;
-                    weight.spans += child.spans;
-                }
+                // It is drawn only where another element refers to it.
+                Child::Element(child) if is_store(self.elements[*child].name()) => {}
+                // A reference may have led here before, and that says nothing about the copies here.
+                Child::Element(child) => weight.add(match self.known[*child] {
+                    Known::Done(weight) => weight,
+                    Known::New | Known::Open => self.of(*child, level + 1)?,
+                }),
             }
         }
-        if let Some(copy) = element.copy
-            && let Some(copy) = self.target(index, copy, level)?
+        if name == "use"
+            && let Some(Value::Address(original)) = element.value("href", self.work)?
+            && let Some(copy) = self.target(index, *original, level)?
         {
-            weight.steps += copy.steps;
-            weight.elements += copy.elements;
-            weight.points += copy.points;
-            weight.links += copy.links;
+            weight.add(copy);
         }
-        if element.name == "text" {
-            weight.steps += weight.letters
-                * (LETTER_OF_A_TEXT
-                    + weight.spans * LETTER_FOR_A_SPAN
-                    + weight.letters * PAIR_OF_LETTERS);
+        if name == "text" {
+            let again = weight.letters * weight.spans * LETTER_FOR_A_SPAN;
+            weight.steps += again;
+            weight.steps += weight.letters * (LETTER_OF_A_TEXT + weight.letters * PAIR_OF_LETTERS);
+            weight.again += again;
             (weight.letters, weight.spans) = (0.0, 0.0);
         }
-        if element.name == "filter" {
-            weight.steps += (element.children.len() as f64).powi(2) * PAIR_OF_FILTER_STEPS;
+        if name == "filter" {
+            weight.steps += (children.len() as f64).powi(2) * PAIR_OF_FILTER_STEPS;
         }
-        let attributes = (element.attributes.len() + element.styles.len() + 1) as f64;
-        weight.steps += weight.elements
-            * (attributes * LOOK_AT_AN_ATTRIBUTE + letters as f64 * LETTER_OF_A_VALUE);
         // Something that is used at another place inherits from the elements around it all the same.
-        let mut around = is_store(element.name).then_some(element.parent).flatten();
-        let mut links: Vec<_> = element.links.iter().map(|link| (index, *link)).collect();
+        let mut links = self.values(index, true, &mut weight)?;
+        let mut around = is_store(name).then_some(element.parent()).flatten();
         while let Some(parent) = around {
-            let element = &self.elements[parent];
-            let letters: usize = element
-                .attributes
-                .iter()
-                .map(|(_, value)| value.len())
-                .sum();
-            let attributes = element.attributes.len() as f64;
-            weight.steps += weight.elements
-                * (attributes * LOOK_AT_AN_ATTRIBUTE + letters as f64 * LETTER_OF_A_VALUE);
-            let inherited = element
-                .links
-                .iter()
-                .filter(|(spread, _)| *spread != Spread::Once);
-            links.extend(inherited.map(|link| (parent, *link)));
-            around = element.parent;
+            links.extend(self.values(parent, false, &mut weight)?);
+            around = self.elements[parent].parent();
         }
-        for (from, (spread, target)) in links {
+        // The markers come first, because they can ask for the paint of this element.
+        links.sort_by_key(|(_, spread, _)| *spread == Spread::Paint);
+        for (from, spread, target) in links {
             let Some(target) = self.target(from, target, level)? else {
                 continue;
             };
@@ -241,15 +266,63 @@ impl Scale<'_> {
                 Spread::Once => 1.0,
                 Spread::Elements => weight.elements,
                 Spread::Points => weight.points,
+                Spread::Paint => weight.elements + weight.contexts,
             };
-            if element.name == "textPath" {
+            if name == "textPath" {
                 weight.steps += weight.letters * target.points * POINT_FOR_A_LETTER;
             }
             weight.steps += target.steps * copies;
+            weight.again += target.again * copies;
             weight.links += (1.0 + target.links) * copies;
+            weight.contexts += target.contexts * copies;
         }
+        limited(weight.steps)?;
         self.known[index] = Known::Done(weight);
         Ok(weight)
+    }
+
+    /// Counts what the elements inside read in the values of this one, or of one around it. Gives the
+    /// references: the element that has it, how many copies it needs, and the target.
+    fn values(
+        &mut self,
+        index: usize,
+        is_own: bool,
+        weight: &mut Weight,
+    ) -> Result<Vec<(usize, Spread, usize)>> {
+        let element = &self.elements[index];
+        let entries = element.entries(self.work)?;
+        self.work.pay(100)?;
+        let mut links = Vec::new();
+        let mut letters = 0;
+        for entry in entries {
+            let spread = Spread::of(entry.name);
+            // Each kind of value has to say here what it costs, also a new one.
+            match &entry.value {
+                // Counted with the element itself.
+                Value::Text(_) if matches!(entry.name, "d" | "path" | "points") => continue,
+                Value::Address(_) if element.name() == "use" => continue,
+                Value::Text(_) | Value::Address(_) => {}
+                Value::Links { before, links } => {
+                    if is_own && entry.name == "filter" {
+                        // Each function in the list becomes a filter.
+                        let texts = links.iter().map(|(_, text)| text).chain([before]);
+                        let functions = texts.map(|text| text.matches('(').count());
+                        weight.links += functions.sum::<usize>() as f64;
+                    }
+                }
+                Value::Context(_) => weight.contexts += weight.elements,
+            }
+            self.work.pay(entry.value.letters())?;
+            letters += entry.value.letters();
+            if is_own || spread != Spread::Once {
+                let targets = entry.value.targets();
+                links.extend(targets.map(|target| (index, spread, target)));
+            }
+        }
+        let attributes = (entries.len() + 1) as f64;
+        weight.steps += weight.elements
+            * (attributes * LOOK_AT_AN_ATTRIBUTE + letters as f64 * LETTER_OF_A_VALUE);
+        Ok(links)
     }
 
     /// The weight of something that another element refers to, or nothing if that is a circle.
@@ -257,7 +330,7 @@ impl Scale<'_> {
         match self.known[target] {
             Known::New => self.of(target, level + 1).map(Some),
             Known::Open => {
-                self.circles.push((from, target));
+                self.circles.insert((from, target));
                 Ok(None)
             }
             Known::Done(weight) => Ok(Some(weight)),

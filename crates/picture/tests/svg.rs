@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::prelude::BASE64_STANDARD;
-use common::svg::{OPEN_SANS, draw, open, open_sans, open_with, painted, square, svg};
+use common::svg::{OPEN_SANS, draw, font_with, open, open_sans, open_with, painted, square, svg};
 use common::{at, encode, picture, size};
 use image::{DynamicImage, ImageFormat};
 use uturis_base::{Error, LimitKind, Limits, NotShown, Stop};
@@ -137,8 +137,8 @@ fn only_a_drawing_with_words_asks_for_fonts() {
     assert_eq!(asked.get(), 0);
 
     let text = square(
-        "<style>.a { font: bold 12px/1.5 'Two Words', serif }</style>\
-        <text y='50' font-family='Arial, sans-serif'>ab<tspan class='a'>c b</tspan></text>",
+        "<style>.a { font: bold 12px/1.5 'Two Words', serif } text { font-family: inherit }</style>\
+        <text y='50' style='font-family:Arial, sans-serif'>ab<tspan class='a'>c b</tspan></text>",
     );
     let wanted = Cell::new(WantedFonts::default());
     let fonts = |found: &WantedFonts| {
@@ -194,6 +194,39 @@ fn words_without_a_font_are_named() {
     fonts.add_file("/this/file/is/not/there.ttf");
     let drawing = open_with(&text, |_| fonts, &Limits::default()).unwrap();
     assert_eq!(drawing.not_shown(), [missing(8, "BEinrä猫")]);
+}
+
+/// The library stops at the first letter that no font has.
+#[test]
+fn each_letter_without_a_font_is_named() {
+    let check = |words: &str, count, known: &str| {
+        let fonts = |_: &WantedFonts| {
+            let mut fonts = open_sans();
+            fonts.add_bytes(font_with("☃☀"));
+            fonts
+        };
+        let text = square(&format!("<text y='50' font-size='30'>{words}</text>"));
+        let drawing = open_with(&text, fonts, &Limits::default()).unwrap();
+        let known: Vec<_> = known.chars().collect();
+        let wanted = (count > 0).then_some(NotShown::Characters { count, known });
+        assert_eq!(drawing.not_shown(), wanted.as_slice(), "{words}");
+        let picture = drawing.draw(&DrawRequest::with_longest_side(200), &Stop::new());
+        painted(&picture.unwrap())
+    };
+    let snowman = check("☃", 0, "");
+    assert!(snowman > 100);
+    check("猫犬鳥猫", 4, "犬猫鳥");
+    // The others are drawn, also those behind the one that is missing.
+    assert!(check("猫☃", 1, "猫") >= snowman);
+    assert!(check("猫a犬☃☀", 2, "犬猫") > 2 * snowman);
+    // A letter with a sign above it, and a sign that no font has.
+    check("a\u{f39}", 1, "\u{f39}");
+    // Nobody sees this one.
+    check("a\u{83}", 0, "");
+    // Both are the same letter, and the font needs only one of them.
+    for letter in ["\u{e9}", "e\u{301}"] {
+        assert!(check(letter, 0, "") > 100, "{letter}");
+    }
 }
 
 /// Many drawings can share a font, so nobody has to copy it.
@@ -275,10 +308,64 @@ fn a_drawing_says_what_it_does_not_show() {
     }
     // The words of a part that is not drawn can still be found.
     assert_eq!(open(&square(html)).unwrap().text(), "Words");
-    // Drawing programs write the same words a second time for others.
-    let choice = format!("<switch>{html}<text y='50'>Other</text></switch>");
-    let drawing = open(&square(&choice)).unwrap();
-    assert_eq!((drawing.text(), drawing.not_shown()), ("Other", &[][..]));
+}
+
+/// Drawing programs write a second form of the same words, for a viewer that does not know HTML.
+#[test]
+fn html_with_another_form_has_a_note_if_words_are_missing() {
+    let html = |attributes: &str, words: &str| {
+        format!(
+            "<foreignObject width='9' height='9' {attributes}>\
+             <p xmlns='http://www.w3.org/1999/xhtml'>{words}</p></foreignObject>"
+        )
+    };
+    let long = &html("", "All\n <b>words</b>");
+    let feature = "http://www.w3.org/TR/SVG11/feature#Extensibility";
+    let of_draw_io = &html(&format!("requiredFeatures='{feature}'"), "All words");
+    let of_adobe = &html(
+        "requiredExtensions='http://ns.adobe.com/AdobeIllustrator/10.0/'",
+        "x",
+    );
+    let group = "<g requiredExtensions='x'><text y='50'>Other</text></g>";
+    let image = "<image width='9' height='9' href='data:image/png;base64,AAAA'/>";
+    for (inside, words, count) in [
+        (
+            format!("{long}<text y='50'>All words</text>"),
+            "All words",
+            0,
+        ),
+        (
+            format!("{long}<text y='50'>All...</text>"),
+            "All...\nAll words",
+            1,
+        ),
+        (
+            format!("{of_draw_io}<text y='50'>All...</text>"),
+            "All...\nAll words",
+            1,
+        ),
+        // Nothing else can be shown.
+        (format!("{long}{group}"), "All words", 1),
+        (format!("{long}{long}"), "All words", 1),
+        (format!("<title>Name</title>{long}"), "All words", 1),
+        // A browser takes the first one that it knows.
+        (format!("<text y='50'>Other</text>{long}"), "Other", 0),
+        (format!("{of_adobe}<text y='50'>Other</text>"), "Other", 0),
+        (
+            "<text y='50' systemLanguage='de'>Anderer</text><text y='50'>Other</text>".into(),
+            "Other",
+            0,
+        ),
+    ] {
+        let drawing = open(&square(&format!("<switch>{inside}</switch>"))).unwrap();
+        let wanted = (count > 0).then_some(NotShown::Html { count });
+        assert_eq!(drawing.not_shown(), wanted.as_slice(), "{inside}");
+        assert_eq!(drawing.text(), words, "{inside}");
+    }
+    // A picture of the words. It cannot be read here.
+    let drawing = open(&square(&format!("<switch>{long}{image}</switch>"))).unwrap();
+    assert_eq!(drawing.not_shown(), [NotShown::Images { count: 1 }]);
+    assert_eq!(drawing.text(), "All words");
 }
 
 #[test]
@@ -483,10 +570,41 @@ fn doubled(kind: &str, attribute: &str) -> String {
     square(&format!("{text}</defs>{last}"))
 }
 
+/// Many elements use a thing. A part of it was shown before, so its weight is known already.
+fn known_before(kind: &str, attribute: &str) -> String {
+    let rects = "<rect width='9' height='9'/>".repeat(6000);
+    let users = match kind {
+        "marker" => format!("<path d='M0 0h9' {attribute}='url(#a)'/>"),
+        _ => format!("<rect width='9' height='9' {attribute}='url(#a)'/>"),
+    };
+    square(&format!(
+        "<use href='#x'/><{kind} id='a' width='9' height='9'><g id='x'>{rects}</g></{kind}>{}",
+        users.repeat(6000)
+    ))
+}
+
+/// The same with masks inside of each other.
+fn masks_with_known_parts() -> String {
+    let mut text = String::from("<rect id='x0' width='9' height='9'/>");
+    for index in 1..12 {
+        let before = index - 1;
+        let user = format!("<rect width='9' height='9' mask='url(#a{before})'/>").repeat(8);
+        write!(
+            text,
+            "<use href='#x{index}'/><mask id='a{index}'><g id='x{index}'>{user}</g></mask>"
+        )
+        .unwrap();
+    }
+    square(&format!(
+        "{text}<rect width='9' height='9' mask='url(#a11)'/>"
+    ))
+}
+
 /// Each of these files is small, and would need more memory or time than anybody has.
 #[test]
 fn a_file_that_wants_too_much_is_refused_at_once() {
     let many = |count: usize, one: &str| square(&one.repeat(count));
+    let rect = "<rect width='9' height='9'/>";
     let points = |count: usize| {
         let mut path = String::from("M0 0");
         for index in 0..count {
@@ -550,6 +668,86 @@ fn a_file_that_wants_too_much_is_refused_at_once() {
         (
             "a filter with many steps",
             filter(&"<feGaussianBlur stdDeviation='5'/>".repeat(3000)),
+        ),
+        ("a mask with a known part", known_before("mask", "mask")),
+        (
+            "a pattern with a known part",
+            known_before("pattern", "fill"),
+        ),
+        (
+            "a marker with a known part",
+            known_before("marker", "marker-start"),
+        ),
+        ("masks of masks with known parts", masks_with_known_parts()),
+        (
+            "a marker with the paint of its line",
+            square(&format!(
+                "<pattern id='p' width='.1' height='.1'>{}</pattern><marker id='m'>{}</marker>\
+                 <g fill='url(#p)'><path marker-mid='url(#m)' d='{}'/></g>",
+                rect.repeat(1000),
+                "<rect width='9' height='9' stroke='context-fill'/>".repeat(3),
+                points(2000)
+            )),
+        ),
+        (
+            "a marker at each piece of an arc",
+            square(&format!(
+                "<marker id='m'>{}</marker><path marker-mid='url(#m)' d='M0 0{}'/>",
+                rect.repeat(1000),
+                "A.001 1000 0 0 1 9 9".repeat(100)
+            )),
+        ),
+        (
+            "a copy with the paint of its place",
+            square(&format!(
+                "<pattern id='p' width='.1' height='.1'>{}</pattern><defs><g id='a'>{}</g></defs>\
+                 <use href='#a' stroke='url(#p)'/>",
+                rect.repeat(1000),
+                "<rect width='9' height='9' fill='context-stroke'/>".repeat(1000),
+            )),
+        ),
+        (
+            "names that are replaced",
+            square(&format!(
+                "<style>*{{--e:{};fill:{}}}</style>{}",
+                "a".repeat(90),
+                "var(--e) ".repeat(95),
+                "<g/>".repeat(8000)
+            )),
+        ),
+        (
+            "long names that are replaced",
+            square(&format!(
+                "<style>*{{--a:{}}} g{{font-family:var(--a);display:var(--a)}}</style>{}",
+                "a".repeat(9900),
+                "<g/>".repeat(80_000)
+            )),
+        ),
+        (
+            "many masks in many groups",
+            square(&format!(
+                "{}{}{}",
+                "<g x='1' y='1' rx='1' ry='1' cx='1' cy='1' r='1'>".repeat(190),
+                "<mask/>".repeat(150_000),
+                "</g>".repeat(190)
+            )),
+        ),
+        (
+            "many selectors",
+            square(&format!(
+                "<style>{}{{fill:red}}</style>",
+                "a,".repeat(2_000_000)
+            )),
+        ),
+        (
+            "many formats",
+            format!(
+                "<svg xmlns='http://www.w3.org/2000/svg' {}>{}</svg>",
+                (0..1000)
+                    .map(|it| format!("xmlns:a{it}='a' "))
+                    .collect::<String>(),
+                "<g xmlns=''/>".repeat(190_000)
+            ),
         ),
     ];
     for (name, text) in files {

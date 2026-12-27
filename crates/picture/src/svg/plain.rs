@@ -5,21 +5,24 @@
 //! everything that nobody knows are gone. What a person can miss becomes a note.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
-use resvg::usvg::roxmltree::{NS_XML_URI, Node};
+use resvg::usvg::roxmltree::NS_XML_URI;
 use svgtypes::{FontShorthand, Length};
 use uturis_base::{NotShown, Result};
 
-use super::elements::{Elements, Kind, own};
+use super::drawing::{Child, New, Value, name_of};
+use super::elements::{Attribute, Elements, Inside, Kind, XHTML, in_one_line};
 use super::sheet::{Declaration, Sheet, declarations, without_comments};
 use super::value::{self, Link, Property, Understood, property_of, resolved, starts_with};
-use super::weight::Spread;
+
 use super::work::Work;
 use super::{WantedFonts, numbers, too_large};
 
 const XLINK: &str = "http://www.w3.org/1999/xlink";
+const MATH: &str = "http://www.w3.org/1998/Math/MathML";
 
 /// A longer value is no value that a person or a program writes, except for a path.
 const LONGEST: usize = 100_000;
@@ -119,54 +122,13 @@ const NAMES: &[&str] = &[
     "in2",
     "result",
     "requiredExtensions",
-    "requiredFeatures",
     "systemLanguage",
 ];
+const MARKERS: [&str; 3] = ["marker-start", "marker-mid", "marker-end"];
 /// The lines of a drawing.
 const PATHS: &[&str] = &["d", "path", "points"];
 /// These can be in a style too, and win over the attribute there.
 const SIZES: &[&str] = &["cx", "cy", "height", "r", "rx", "ry", "width", "x", "y"];
-
-/// An element of the new file.
-#[derive(Debug)]
-pub struct New {
-    pub name: &'static str,
-    pub parent: Option<usize>,
-    pub attributes: Vec<(&'static str, String)>,
-    /// The library takes a few properties only from a style.
-    pub styles: Vec<(&'static str, String)>,
-    pub children: Vec<Child>,
-    /// What it refers to, and how many copies of that it needs.
-    pub links: Vec<(Spread, usize)>,
-    /// The element that a `use` shows once more.
-    pub copy: Option<usize>,
-    /// The number of a picture in [`Plain::pictures`].
-    pub picture: Option<usize>,
-}
-
-impl New {
-    /// Removes each reference to another element.
-    pub fn forget(&mut self, target: usize) {
-        let name = name_of(target);
-        let (link, function) = (format!("#{name}"), format!("url(#{name})"));
-        for (name, value) in &mut self.attributes {
-            // Without a color, a form would be black.
-            if matches!(*name, "fill" | "stroke") && value.starts_with(&function) {
-                "none".clone_into(value);
-            }
-        }
-        let is_other = |value: &str| value != link && !value.contains(&function);
-        self.attributes.retain(|(_, value)| is_other(value));
-        self.copy.take_if(|copy| *copy == target);
-        self.links.retain(|(_, link)| *link != target);
-    }
-}
-
-#[derive(Debug)]
-pub enum Child {
-    Element(usize),
-    Text(String),
-}
 
 pub struct Plain<'a> {
     /// The first one is the root.
@@ -178,6 +140,8 @@ pub struct Plain<'a> {
     pub words: String,
     /// How often each character is in the words that are drawn.
     pub characters: BTreeMap<char, u32>,
+    /// All characters of the texts in the new file.
+    pub letters: BTreeSet<char>,
     pub not_shown: Notes,
 }
 
@@ -197,14 +161,18 @@ type Names = Rc<HashMap<String, String>>;
 /// The text of all style sheets, without comments. [`read`] keeps parts of it.
 pub fn sheets(elements: &Elements, work: &mut Work) -> Result<Vec<String>> {
     let mut found = Vec::new();
-    for element in elements.iter().filter(|it| it.kind == Kind::Style) {
-        let kind = own(element.node, "type").unwrap_or_default().trim_ascii();
-        let media = own(element.node, "media").unwrap_or_default().trim_ascii();
+    for index in 0..elements.len() {
+        if elements[index].kind != Kind::Style {
+            continue;
+        }
+        let mut value = |name: &str| -> Result<&str> {
+            let value = elements.value(index, name, work)?;
+            Ok(value.unwrap_or_default().trim_ascii())
+        };
+        let (kind, media) = (value("type")?, value("media")?);
         let is_css = kind.is_empty() || kind.eq_ignore_ascii_case("text/css");
         if is_css && matches!(media, "" | "all" | "screen") {
-            let texts = element.node.children().filter(Node::is_text);
-            let text: String = texts.filter_map(|text| text.text()).collect();
-            found.push(without_comments(&text, work)?);
+            found.push(without_comments(&elements.text(index, work)?, work)?);
         }
     }
     Ok(found)
@@ -220,34 +188,32 @@ pub fn read<'a>(
         sheet.read(text, work)?;
     }
     let mut notes = Notes {
-        outside: sheet.missed.outside,
+        outside: sheet.missed.outside + elements.sheets_outside,
         parts: sheet.missed.parts,
         has_movement: sheet.missed.has_movement,
         ..Notes::default()
     };
     // Two elements can have the same name. The first one counts, as in a browser.
     let mut names = HashMap::new();
-    if let Some(root) = elements.iter().next() {
-        // A style sheet can stand in front of the drawing. `#` is for one inside of the file.
-        let before = root.node.document().root().children();
-        let styles = before
-            .filter_map(|it| it.pi())
-            .filter(|it| it.target == "xml-stylesheet");
-        let outside = styles.filter(|it| it.value.is_some_and(|it| !it.contains(['#'])));
-        notes.outside += outside.count() as u32;
-    }
     let mut numbers = vec![None; elements.len()];
     let mut count = 0;
-    for (index, element) in elements.iter().enumerate() {
-        if let Some(name) = own(element.node, "id") {
+    let mut has_marker = false;
+    for index in 0..elements.len() {
+        if let Some(name) = elements.value(index, "id", work)? {
             names.entry(name).or_insert(index);
         }
-        if matches!(element.kind, Kind::Known(_)) {
-            numbers[index] = Some(count);
-            count += 1;
+        match elements[index].kind {
+            Kind::Known(name) => {
+                numbers[index] = Some(count);
+                count += 1;
+                has_marker |= name == "marker";
+            }
+            Kind::Script => notes.has_script = true,
+            Kind::Movement => notes.has_movement = true,
+            _ => {}
         }
-        notes.look(elements, index);
     }
+    let choice = Choice::of(elements, work)?;
     let mut reader = Reader {
         elements,
         sheet,
@@ -259,73 +225,120 @@ pub fn read<'a>(
             fonts: WantedFonts::default(),
             words: String::new(),
             characters: BTreeMap::new(),
+            letters: BTreeSet::new(),
             not_shown: notes,
         },
         pictures: HashMap::new(),
         families: HashSet::new(),
         is_text: vec![false; elements.len()],
         values: vec![Names::default(); elements.len()],
-        referred: HashSet::new(),
+        has_marker,
     };
+    let mut is_left_out = Vec::with_capacity(count);
     for index in 0..elements.len() {
         if let Kind::Known(name) = elements[index].kind {
             reader.element(index, name, work)?;
+            is_left_out.push(choice.is_left_out[index]);
         } else if let Some(parent) = elements[index].parent {
             reader.values[index] = reader.values[parent].clone();
         }
     }
-    let referred = std::mem::take(&mut reader.referred);
     let mut plain = reader.plain;
-    for index in referred {
-        plain.elements[index]
-            .attributes
-            .push(("id", name_of(index)));
+    let mut is_used = vec![false; plain.elements.len()];
+    for element in &plain.elements {
+        for target in element.targets(work)? {
+            is_used[target] = true;
+        }
     }
-    plain.find_words();
-    for (index, element) in elements.iter().enumerate() {
-        if notes_have_words(elements, index) {
-            work.pay(element.node.range().len())?;
-            add_line(&mut plain.words, &words(element.node));
+    for index in (0..is_used.len()).filter(|&index| is_used[index]) {
+        plain.elements[index].set_text("id", &name_of(index), work)?;
+    }
+    plain.find_words(&is_used, &is_left_out, work)?;
+    for (missed, instead) in choice.missed {
+        let words = elements.words(missed, work)?;
+        // Many programs write a text for a viewer without HTML. Often, it is cut.
+        let is_same = match instead {
+            None => false,
+            Some(instead) => elements.words(instead, work)? == words,
+        };
+        if !is_same {
+            work.keep(words.len())?;
+            add_line(&mut plain.words, &words);
+        }
+        // Also a picture of the text is drawn, and not the HTML itself.
+        let is_picture = instead.is_some_and(|it| elements[it].kind == Kind::Known("image"));
+        if !is_same && !is_picture {
+            match elements[missed].kind {
+                Kind::Html => plain.not_shown.html += 1,
+                _ => plain.not_shown.parts += 1,
+            }
         }
     }
     Ok(plain)
 }
 
-/// The names of the new file. No other can be one of them.
-fn name_of(index: usize) -> String {
-    format!("n{index}")
+/// What a `switch` and the conditions of the elements leave of a drawing.
+struct Choice {
+    is_left_out: Vec<bool>,
+    /// The elements that a browser shows, and nothing here. With each, what is drawn in its place.
+    missed: Vec<(usize, Option<usize>)>,
 }
 
-impl Notes {
-    fn look(&mut self, elements: &Elements, index: usize) {
-        let element = &elements[index];
-        match element.kind {
-            Kind::Script => self.has_script = true,
-            Kind::Movement => self.has_movement = true,
-            Kind::Html if !has_other(elements, index) => self.html += 1,
-            Kind::Part if !has_other(elements, index) => self.parts += 1,
-            Kind::Known(_) => {
-                let mut attributes = element.node.attributes();
-                self.has_script |= attributes.any(|it| {
-                    let is_link = it.name() == "href";
-                    is_link && starts_with(it.value().trim_ascii(), "javascript:")
-                        || it.namespace().is_none() && starts_with(it.name(), "on")
-                });
+impl Choice {
+    fn of(elements: &Elements, work: &mut Work) -> Result<Self> {
+        let mut choice = Self {
+            is_left_out: vec![false; elements.len()],
+            missed: Vec::new(),
+        };
+        // For each `switch`, the part that a browser shows, and the one that the library draws.
+        let mut wanted = HashMap::new();
+        let mut drawn = HashMap::new();
+        for index in 0..elements.len() {
+            let element = &elements[index];
+            let is_known = matches!(element.kind, Kind::Known(_));
+            if !is_known && !matches!(element.kind, Kind::Html | Kind::Part) {
+                continue;
             }
-            _ => {}
+            let is_choice = |it: &usize| elements[*it].kind == Kind::Known("switch");
+            let is_first = match element.parent.filter(is_choice) {
+                _ if !fits(elements, index, work)? => false,
+                None => true,
+                Some(switch) => {
+                    let first = *wanted.entry(switch).or_insert(index);
+                    match is_known {
+                        true => *drawn.entry(switch).or_insert(index) == index,
+                        false => first == index,
+                    }
+                }
+            };
+            if is_known {
+                choice.is_left_out[index] = !is_first;
+            } else if is_first {
+                choice.missed.push((index, None));
+            }
         }
+        for (missed, instead) in &mut choice.missed {
+            let parent = elements[*missed].parent;
+            *instead = parent.and_then(|parent| drawn.get(&parent).copied());
+        }
+        Ok(choice)
     }
 }
 
-/// Whether another part is drawn in its place, because the file has a choice of several.
-fn has_other(elements: &Elements, index: usize) -> bool {
-    let parent = elements[index].parent;
-    let is_choice = parent.is_some_and(|it| elements[it].kind == Kind::Known("switch"));
-    is_choice && elements.children_of(parent) > 1
+/// Whether the conditions of an element are true. The features of old versions of SVG are always
+/// there, as in a browser.
+fn fits(elements: &Elements, index: usize, work: &mut Work) -> Result<bool> {
+    let extensions = elements.value(index, "requiredExtensions", work)?;
+    let languages = elements.value(index, "systemLanguage", work)?;
+    let is_english = |it: &str| it.trim().split('-').next() == Some("en");
+    Ok(extensions.is_none_or(is_html)
+        && languages.is_none_or(|languages| languages.split(',').any(is_english)))
 }
 
-fn notes_have_words(elements: &Elements, index: usize) -> bool {
-    matches!(elements[index].kind, Kind::Html | Kind::Part) && !has_other(elements, index)
+/// Whether these extensions of SVG are only those that each browser has.
+fn is_html(extensions: &str) -> bool {
+    let mut all = extensions.split_ascii_whitespace().peekable();
+    all.peek().is_some() && all.all(|it| matches!(it, XHTML | MATH))
 }
 
 struct Reader<'e, 'a, 'input> {
@@ -341,69 +354,55 @@ struct Reader<'e, 'a, 'input> {
     is_text: Vec<bool>,
     /// The names such as `--color` that each element knows.
     values: Vec<Names>,
-    /// The elements of the new file that need a name.
-    referred: HashSet<usize>,
+    has_marker: bool,
 }
 
 impl<'a> Reader<'_, 'a, '_> {
     fn element(&mut self, index: usize, name: &'static str, work: &mut Work) -> Result<()> {
         let elements = self.elements;
         let element = &elements[index];
-        let node = element.node;
         let parent = element.parent.and_then(|parent| self.numbers[parent]);
-        let mut new = New {
-            // The text of another element becomes a part of this one.
-            name: if name == "tref" { "tspan" } else { name },
-            parent,
-            attributes: Vec::new(),
-            styles: Vec::new(),
-            children: Vec::new(),
-            links: Vec::new(),
-            copy: None,
-            picture: None,
-        };
-        self.attributes(node, &mut new, work)?;
-        self.styles(index, &mut new, work)?;
-        self.link(node, name, &mut new, work)?;
+        // The text of another element becomes a part of this one.
+        let new_name = if name == "tref" { "tspan" } else { name };
+        let mut new = New::start(new_name, parent, work)?;
+        let attributes = elements.attributes(index, work)?;
+        self.attributes(&attributes, &mut new, work)?;
+        self.styles(index, &attributes, &mut new, work)?;
+        self.link(&attributes, name, &mut new, work)?;
+        if self.has_marker && matches!(name, "circle" | "ellipse" | "rect") {
+            // Browsers draw markers only on lines. The library draws them here too.
+            for name in MARKERS {
+                new.set_text(name, "none", work)?;
+            }
+        }
 
         let is_in_text = element.parent.is_some_and(|parent| self.is_text[parent]);
         let is_part = is_in_text && matches!(name, "a" | "textPath" | "tspan");
         self.is_text[index] = name == "text" || is_part;
-        let mut next = elements.first_child(index);
-        for child in node.children() {
-            work.pay(1)?;
-            if child.is_text() && self.is_text[index] {
-                let text = child.text().unwrap_or_default();
-                work.pay(text.len())?;
-                match new.children.last_mut() {
-                    // There was a comment between them.
-                    Some(Child::Text(before)) => before.push_str(text),
-                    _ => new.children.push(Child::Text(text.to_owned())),
+        for part in elements.inside(index, work)? {
+            match part {
+                Inside::Text(text) if self.is_text[index] => new.add_text(text, work)?,
+                Inside::Text(_) => {}
+                Inside::Element(child) => {
+                    if let Some(child) = self.numbers[child] {
+                        new.add_child(child, work)?;
+                    }
                 }
-            } else if child.is_element()
-                && let Some(index) = next
-            {
-                next = elements[index].next;
-                new.children.extend(self.numbers[index].map(Child::Element));
             }
         }
         self.plain.elements.push(new);
         Ok(())
     }
 
-    fn attributes(&mut self, node: Node<'a, '_>, new: &mut New, work: &mut Work) -> Result<()> {
-        for attribute in node.attributes() {
-            let (name, value) = (attribute.name(), attribute.value());
-            work.pay(50)?;
-            if attribute.namespace() == Some(NS_XML_URI) && name == "space" {
-                let is_kept = value == "preserve";
-                set(
-                    new,
-                    "xml:space",
-                    if is_kept { "preserve" } else { "default" },
-                );
+    fn attributes(&mut self, all: &[Attribute], new: &mut New, work: &mut Work) -> Result<()> {
+        for &Attribute { space, name, value } in all {
+            if space == Some(NS_XML_URI) && name == "space" {
+                new.set_text("xml:space", kept(value == "preserve"), work)?;
             }
-            if attribute.namespace().is_some() {
+            let is_script = name == "href" && starts_with(value.trim_ascii(), "javascript:")
+                || space.is_none() && starts_with(name, "on");
+            self.plain.not_shown.has_script |= is_script;
+            if space.is_some() {
                 continue;
             }
             let known = |names: &[&'static str]| names.iter().copied().find(|it| *it == name);
@@ -413,7 +412,7 @@ impl<'a> Reader<'_, 'a, '_> {
                 {
                     return Err(too_large());
                 }
-                set(new, name, value);
+                new.set_text(name, value, work)?;
             } else if let Some(name) = known(ATTRIBUTES) {
                 if value.len() > LONGEST {
                     self.plain.not_shown.parts += 1;
@@ -423,10 +422,12 @@ impl<'a> Reader<'_, 'a, '_> {
                 if !numbers::are_usual(value) {
                     return Err(too_large());
                 }
-                set(new, name, value);
+                new.set_text(name, value, work)?;
             } else if let Some(name) = known(NAMES).filter(|_| value.len() <= LONGEST) {
-                work.pay(value.len())?;
-                set(new, name, value);
+                // The library does not know that these are there.
+                if name != "requiredExtensions" || !is_html(value) {
+                    new.set_text(name, value, work)?;
+                }
             }
         }
         Ok(())
@@ -434,77 +435,110 @@ impl<'a> Reader<'_, 'a, '_> {
 
     /// Puts the values of all properties into the new element: those of its attributes, of the rules
     /// that fit it, and of its own style. The later ones win, and important ones over all others.
-    fn styles(&mut self, index: usize, new: &mut New, work: &mut Work) -> Result<()> {
-        let element = &self.elements[index];
-        let node = element.node;
+    fn styles(
+        &mut self,
+        index: usize,
+        attributes: &[Attribute],
+        new: &mut New,
+        work: &mut Work,
+    ) -> Result<()> {
         let mut all: Vec<(Cow<str>, &str, Source)> = Vec::new();
-        for attribute in node.attributes().filter(|it| it.namespace().is_none()) {
-            all.push((
-                attribute.name().into(),
-                attribute.value(),
-                Source::Attribute,
-            ));
+        for it in attributes.iter().filter(|it| it.space.is_none()) {
+            all.push((it.name.into(), it.value, Source::Attribute));
         }
         let declared;
         let own_text;
-        let mut lists: Vec<&[Declaration]> = Vec::new();
-        for rule in self.sheet.for_element(self.elements, index, work)? {
-            work.pay(20 * rule.len())?;
-            lists.push(rule);
-        }
-        if let Some(style) = own(node, "style") {
-            own_text = without_comments(style, work)?;
+        let mut lists = self.sheet.for_element(self.elements, index, work)?;
+        let own = attributes
+            .iter()
+            .find(|it| it.space.is_none() && it.name == "style");
+        let rules = lists.len();
+        if let Some(style) = own {
+            own_text = without_comments(style.value, work)?;
             declared = declarations(&own_text, work)?;
-            lists.push(&declared);
+            lists.push((0, &declared));
         }
+        let mut order: Vec<_> = (0..lists.len()).collect();
         for is_important in [false, true] {
-            let list = lists.iter().flat_map(|list| list.iter());
-            for declaration in list.filter(|it| it.is_important == is_important) {
-                add_all(declaration, &mut all);
+            if is_important {
+                // Then the first layer wins, and the style of the element itself over all.
+                order.sort_by_key(|&list| (list == rules, Reverse(lists[list].0)));
+            }
+            for &list in &order {
+                for declaration in lists[list].1 {
+                    if declaration.is_important == is_important {
+                        add_all(declaration, Source::Style(list), &mut all);
+                    }
+                }
             }
         }
 
-        let parent = element.parent.map(|parent| self.values[parent].clone());
+        let parent = self.elements[index].parent;
+        let parent = parent.map(|parent| self.values[parent].clone());
         let names = names(parent.unwrap_or_default(), &all, work)?;
         self.values[index] = names.clone();
         let mut done = HashSet::new();
+        // Values that nobody here knows, until there is another one from the same place.
+        let mut unknown: Vec<(&str, Source)> = Vec::new();
+        // The color and the form of a line under the text.
+        let mut line_looks = Vec::new();
         for (name, value, source) in all.iter().rev() {
-            work.pay(100 + 4 * value.len())?;
-            if name.starts_with("--") || done.contains(name.as_ref()) {
+            work.pay(100)?;
+            let (source, name) = (*source, value::usual_name(name));
+            if name.starts_with("--") || done.contains(name) {
                 continue;
             }
-            let name = match name.as_ref() {
-                "background" if new.parent.is_none() => "background-color",
-                name => name,
-            };
             let value = value.trim_ascii();
-            if *source == Source::Style && self.size(name, value, &names, new)? {
-                done.insert(name.to_owned());
+            if source != Source::Attribute && self.size(name, value, &names, new, work)? {
+                done.insert(name);
                 continue;
             }
+            let is_attribute = source == Source::Attribute;
             let Some(property) = property_of(name) else {
-                let is_attribute = *source == Source::Attribute;
-                let is_missed = value::is_missed(name, value, is_attribute);
-                if is_missed && done.insert(name.to_owned()) {
+                if value::LINES.contains(&name) && done.insert(name) {
+                    line_looks.push(value);
+                }
+                if value::is_missed(name, value, is_attribute) && done.insert(name) {
                     self.plain.not_shown.parts += 1;
                 }
                 continue;
             };
-            let is_attribute = *source == Source::Attribute;
             if is_attribute && property.is_only_in_styles && property.name != "image-rendering" {
                 continue;
             }
             // Only the root has a ground that the library paints.
-            if property.name == "background-color" && new.parent.is_some() {
+            if property.name == "background-color" && new.parent().is_some() {
                 continue;
             }
-            match self.property(property, value, &names, new)? {
-                Answer::Understood => drop(done.insert(name.to_owned())),
+            match self.property(property, value, &names, new, work)? {
+                Answer::Understood => {
+                    done.insert(name);
+                    // Programs write `fill:red;fill:color(…)`, so that each viewer finds one.
+                    work.pay(unknown.len())?;
+                    unknown.retain(|it| *it != (name, source));
+                }
                 Answer::Outside => self.plain.not_shown.outside += 1,
                 // A value without a word is a mistake, and browsers take the next one too.
                 Answer::Unknown if value.is_empty() => {}
-                Answer::Unknown => self.plain.not_shown.parts += 1,
+                Answer::Unknown => unknown.push((name, source)),
             }
+        }
+        self.plain.not_shown.parts += unknown.len() as u32;
+        if !line_looks.is_empty()
+            && let Some(Value::Text(line)) = new.value("text-decoration", work)?
+            && line != "none"
+        {
+            // Drawing programs also write the color of the text itself.
+            let paint = new.value("fill", work)?;
+            let is_same = |it: &str| match paint {
+                Some(Value::Text(paint)) => paint == it,
+                Some(_) => false,
+                None => matches!(it, "#000" | "#000000" | "black"),
+            };
+            let others = line_looks
+                .iter()
+                .filter(|it| !value::is_usual_line(it) && !is_same(it));
+            self.plain.not_shown.parts += others.count() as u32;
         }
         Ok(())
     }
@@ -516,10 +550,12 @@ impl<'a> Reader<'_, 'a, '_> {
         value: &str,
         names: &Names,
         new: &mut New,
+        work: &mut Work,
     ) -> Result<Answer> {
         if value.len() > LONGEST {
             return Ok(Answer::Unknown);
         }
+        work.pay(4 * value.len())?;
         let value = match value.to_ascii_lowercase().as_str() {
             "initial" => match value::first_value(property.name) {
                 Some("") => return Ok(Answer::Understood),
@@ -530,23 +566,37 @@ impl<'a> Reader<'_, 'a, '_> {
             "unset" | "revert" | "revert-layer" => return Ok(Answer::Understood),
             _ => value,
         };
-        let Some(value) = resolved(value, &|name| names.get(name).cloned()) else {
+        let known = |name: &str| names.get(name).map(String::as_str);
+        let Some(value) = resolved(value, known, work)? else {
             return Ok(Answer::Unknown);
         };
+        if let Cow::Owned(value) = &value {
+            work.pay(4 * value.len())?;
+        }
         if property.name == "filter" {
-            return self.filter(&value, new);
+            return self.filter(&value, new, work);
         }
         let Some(value) = property.understand(&value) else {
             return Ok(Answer::Unknown);
         };
         let value = match value {
             Understood::Value(value) => value,
-            Understood::Link(link, fallback) => match self.target(link) {
+            Understood::InPart(value) => {
+                self.plain.not_shown.parts += 1;
+                value
+            }
+            Understood::Nothing => return Ok(Answer::Understood),
+            Understood::Context(word) => {
+                new.set(property.name, Value::Context(word), work)?;
+                return Ok(Answer::Understood);
+            }
+            Understood::Link(link, fallback) => match self.target_for(property.name, link) {
                 Some(target) => {
-                    self.referred.insert(target);
-                    new.links.push((Spread::of(property.name), target));
                     let rest = fallback.map_or_else(String::new, |it| format!(" {it}"));
-                    format!("url(#{}){rest}", name_of(target)).into()
+                    let links = vec![(target, rest)];
+                    let before = String::new();
+                    new.set(property.name, Value::Links { before, links }, work)?;
+                    return Ok(Answer::Understood);
                 }
                 None if link == Link::Outside => return Ok(Answer::Outside),
                 None if matches!(property.name, "fill" | "stroke") => {
@@ -555,52 +605,39 @@ impl<'a> Reader<'_, 'a, '_> {
                 None => return Ok(Answer::Understood),
             },
         };
+        if property.has_numbers() && !numbers::are_usual(&value) {
+            return Err(too_large());
+        }
         match property.name {
             "white-space" => {
                 let is_kept = matches!(value.as_ref(), "pre" | "pre-wrap" | "break-spaces");
-                set(
-                    new,
-                    "xml:space",
-                    if is_kept { "preserve" } else { "default" },
-                );
+                new.set_text("xml:space", kept(is_kept), work)?;
             }
-            "font-family" => {
-                self.family(&value);
-                set(new, property.name, &value);
+            name if property.is_only_in_styles => {
+                new.set_style(name, Value::Text(value.into_owned()), work)?;
             }
-            _ => {
-                if property.has_numbers() && !numbers::are_usual(&value) {
-                    return Err(too_large());
+            name => {
+                if name == "font-family" {
+                    self.family(&value, work)?;
                 }
-                if property.is_only_in_styles {
-                    new.styles.push((property.name, value.into_owned()));
-                } else {
-                    set(new, property.name, &value);
-                }
+                new.set(name, Value::Text(value.into_owned()), work)?;
             }
         }
         Ok(Answer::Understood)
     }
 
-    fn is_filter(&self, link: Link) -> bool {
-        let target = match link {
-            Link::Here(name) => self.names.get(name),
-            _ => None,
-        };
-        target.is_some_and(|target| self.elements[*target].kind == Kind::Known("filter"))
-    }
-
     /// A list of links and functions, such as `url(#a) blur(2px)`.
-    fn filter(&mut self, value: &str, new: &mut New) -> Result<Answer> {
-        let mut all = Vec::new();
+    fn filter(&mut self, value: &str, new: &mut New, work: &mut Work) -> Result<Answer> {
         let mut rest = value.trim_ascii();
         if matches!(rest, "none" | "inherit") {
-            set(new, "filter", rest);
+            new.set_text("filter", rest, work)?;
             return Ok(Answer::Understood);
         }
+        let mut before = String::new();
+        let mut links: Vec<(usize, String)> = Vec::new();
         while !rest.is_empty() {
             if let Some((link, after)) = Link::of_function(rest) {
-                let Some(target) = self.target(link).filter(|_| self.is_filter(link)) else {
+                let Some(target) = self.target_for("filter", link) else {
                     // With one that is not there, the others do nothing either.
                     return Ok(if link == Link::Outside {
                         Answer::Outside
@@ -608,39 +645,56 @@ impl<'a> Reader<'_, 'a, '_> {
                         Answer::Understood
                     });
                 };
-                self.referred.insert(target);
-                new.links.push((Spread::Once, target));
-                all.push(format!("url(#{})", name_of(target)));
+                links.push((target, " ".into()));
                 rest = after;
             } else {
                 let end = value::end_of(rest, " \t\n\r").unwrap_or(rest.len());
                 if !numbers::are_usual(&rest[..end]) {
                     return Err(too_large());
                 }
-                all.push(rest[..end].to_owned());
+                let texts = links.last_mut().map_or(&mut before, |(_, text)| text);
+                texts.push_str(&rest[..end]);
+                texts.push(' ');
                 rest = rest[end..].trim_ascii_start();
             }
         }
-        let value = all.join(" ");
-        if !value::is_filter(&value) {
+        let value = Value::Links { before, links };
+        if !value::is_filter(value.to_text().trim_ascii_end()) {
             return Ok(Answer::Unknown);
         }
-        set(new, "filter", &value);
+        new.set("filter", value, work)?;
         Ok(Answer::Understood)
     }
 
     /// The size and the place of a form can be in a style. Returns whether this was one.
-    fn size(&mut self, name: &str, value: &str, names: &Names, new: &mut New) -> Result<bool> {
-        let is_path = name == "d" && new.name == "path";
+    fn size(
+        &mut self,
+        name: &str,
+        value: &str,
+        names: &Names,
+        new: &mut New,
+        work: &mut Work,
+    ) -> Result<bool> {
+        let is_path = name == "d" && new.name() == "path";
         let size = SIZES.iter().copied().find(|it| *it == name);
-        // The size of the whole drawing depends on the page around it.
-        if !is_path && size.is_none() || matches!(new.name, "svg" | "text" | "tspan") {
+        let is_side = matches!(name, "height" | "width");
+        let has_size = match new.name() {
+            // The size of the whole drawing depends on the page around it.
+            "svg" => new.parent().is_some(),
+            "text" | "tspan" => false,
+            "use" => !is_side,
+            _ => true,
+        };
+        if !is_path && size.is_none() || !has_size {
             return Ok(false);
         }
-        let Some(value) = resolved(value, &|name| names.get(name).cloned()) else {
+        work.pay(4 * value.len())?;
+        let known = |name: &str| names.get(name).map(String::as_str);
+        let Some(value) = resolved(value, known, work)? else {
             self.plain.not_shown.parts += 1;
             return Ok(false);
         };
+        work.pay(4 * value.len())?;
         if let Some(size) = size {
             if value == "auto" {
                 return Ok(false);
@@ -652,7 +706,7 @@ impl<'a> Reader<'_, 'a, '_> {
             if !numbers::are_usual(&value) {
                 return Err(too_large());
             }
-            set(new, size, &value);
+            new.set_text(size, &value, work)?;
         } else {
             let inside = value
                 .strip_prefix("path(")
@@ -664,41 +718,65 @@ impl<'a> Reader<'_, 'a, '_> {
             if numbers::path(inside).is_none() {
                 return Err(too_large());
             }
-            set(new, "d", inside);
+            new.set_text("d", inside, work)?;
         }
         Ok(true)
     }
 
-    fn family(&mut self, families: &str) {
+    fn family(&mut self, families: &str, work: &mut Work) -> Result<()> {
         for family in families.split(',') {
             let family = family.trim_ascii().trim_matches(['"', '\'']).trim_ascii();
-            if !family.is_empty() && !self.families.contains(family) {
+            if !matches!(family, "" | "inherit") && !self.families.contains(family) {
+                work.keep(2 * (size_of::<String>() + family.len()))?;
                 self.families.insert(family.to_owned());
                 self.plain.fonts.families.push(family.to_owned());
             }
         }
+        Ok(())
     }
 
-    /// The number of the element that a link names.
+    /// The element that a link names.
+    fn named(&self, link: Link) -> Option<usize> {
+        let Link::Here(name) = link else {
+            return None;
+        };
+        let decoded = || self.names.get(decoded(name)?.as_str()).copied();
+        self.names.get(name).copied().or_else(decoded)
+    }
+
+    /// The number of the element in the new file.
     fn target(&self, link: Link) -> Option<usize> {
-        match link {
-            Link::Here(name) => self.numbers[*self.names.get(name)?],
-            _ => None,
-        }
+        self.numbers[self.named(link)?]
+    }
+
+    /// The same, if this property can use such an element. A browser draws a form without a mask if
+    /// the name is the one of a circle.
+    fn target_for(&self, property: &str, link: Link) -> Option<usize> {
+        let named = self.named(link)?;
+        let Kind::Known(name) = self.elements[named].kind else {
+            return None;
+        };
+        let can_use = match property {
+            "clip-path" => name == "clipPath",
+            "fill" | "stroke" => matches!(name, "linearGradient" | "pattern" | "radialGradient"),
+            _ if MARKERS.contains(&property) => name == "marker",
+            _ => name == property,
+        };
+        self.numbers[named].filter(|_| can_use)
     }
 
     fn link(
         &mut self,
-        node: Node<'a, '_>,
+        attributes: &[Attribute<'a>],
         name: &'static str,
         new: &mut New,
         work: &mut Work,
     ) -> Result<()> {
         // The one without a prefix is newer and wins.
         let address = |space: Option<&str>| {
-            let mut attributes = node.attributes();
-            let found = attributes.find(|it| it.name() == "href" && it.namespace() == space);
-            found.map(|it| it.value())
+            let mut attributes = attributes.iter();
+            let found = attributes.find(|it| it.name == "href" && it.space == space);
+            found.map(|it| it.value)
         };
         let address = address(None).or_else(|| address(Some(XLINK)));
         let Some(address) = address.filter(|_| name != "a") else {
@@ -706,17 +784,8 @@ impl<'a> Reader<'_, 'a, '_> {
         };
         let link = Link::of(address);
         if name == "tref" {
-            let target = match link {
-                Link::Here(name) => self.names.get(name).copied(),
-                _ => None,
-            };
-            if let Some(target) = target {
-                let target = self.elements[target].node;
-                // The library needs much more for each letter.
-                work.pay(100 * target.range().len())?;
-                let texts = target.descendants().filter(Node::is_text);
-                let text: String = texts.filter_map(|text| text.text()).collect();
-                new.children.push(Child::Text(text));
+            if let Some(target) = self.named(link) {
+                new.add_text(&self.elements.text(target, work)?, work)?;
             }
             return Ok(());
         }
@@ -728,19 +797,13 @@ impl<'a> Reader<'_, 'a, '_> {
                 if picture == next {
                     self.plain.pictures.push(address);
                 }
-                new.picture = Some(picture);
+                new.show_picture(picture);
             }
             // A picture of another element of this file.
             (Link::Here(_), "image") => self.plain.not_shown.parts += 1,
             (Link::Here(_), _) => {
                 if let Some(target) = self.target(link) {
-                    self.referred.insert(target);
-                    set(new, "href", &format!("#{}", name_of(target)));
-                    if name == "use" {
-                        new.copy = Some(target);
-                    } else {
-                        new.links.push((Spread::Once, target));
-                    }
+                    new.set("href", Value::Address(target), work)?;
                 }
             }
             (Link::Outside | Link::Data(_), _) => self.plain.not_shown.outside += 1,
@@ -759,16 +822,46 @@ enum Answer {
 #[derive(Clone, Copy, PartialEq)]
 enum Source {
     Attribute,
-    Style,
+    /// The number of the rule, or of the style of the element itself.
+    Style(usize),
+}
+
+/// The value of `xml:space`.
+fn kept(is_kept: bool) -> &'static str {
+    if is_kept { "preserve" } else { "default" }
+}
+
+/// A name with signs such as `%20`, as an address has them. Nothing if it has none.
+fn decoded(name: &str) -> Option<String> {
+    let (before, _) = name.split_once('%')?;
+    let mut bytes = before.as_bytes().to_vec();
+    let mut rest = &name.as_bytes()[before.len()..];
+    while let Some((&byte, after)) = rest.split_first() {
+        let digit = |at: usize| char::from(*after.get(at)?).to_digit(16);
+        if byte == b'%'
+            && let (Some(high), Some(low)) = (digit(0), digit(1))
+        {
+            bytes.push((high * 16 + low) as u8);
+            rest = &after[2..];
+        } else {
+            bytes.push(byte);
+            rest = after;
+        }
+    }
+    String::from_utf8(bytes).ok()
 }
 
 /// Adds a declaration, or several if it is a short form of them.
-fn add_all<'d>(declaration: &Declaration<'d>, all: &mut Vec<(Cow<'d, str>, &'d str, Source)>) {
+fn add_all<'d>(
+    declaration: &Declaration<'d>,
+    source: Source,
+    all: &mut Vec<(Cow<'d, str>, &'d str, Source)>,
+) {
     let (name, value) = (declaration.name, declaration.value);
-    let mut add = |name: &'d str, value: &'d str| all.push((name.into(), value, Source::Style));
+    let mut add = |name: &'d str, value: &'d str| all.push((name.into(), value, source));
     match name {
         "marker" => {
-            for name in ["marker-start", "marker-mid", "marker-end"] {
+            for name in MARKERS {
                 add(name, value);
             }
         }
@@ -788,91 +881,86 @@ fn add_all<'d>(declaration: &Declaration<'d>, all: &mut Vec<(Cow<'d, str>, &'d s
         }
         _ if name.starts_with("--") => add(name, value),
         // The names of properties can have large letters.
-        _ => all.push((name.to_ascii_lowercase().into(), value, Source::Style)),
+        _ => all.push((name.to_ascii_lowercase().into(), value, source)),
     }
 }
 
 /// The names such as `--color` of an element: its own ones, and those of its parent.
 fn names(parent: Names, all: &[(Cow<str>, &str, Source)], work: &mut Work) -> Result<Names> {
+    /// The bytes of an entry, without its letters.
+    const NAME: usize = 100;
     let own = || all.iter().filter(|(name, ..)| name.starts_with("--"));
     if own().next().is_none() {
         return Ok(parent);
     }
-    work.pay(
-        parent
-            .iter()
-            .map(|(name, value)| 500 + name.len() + value.len())
-            .sum(),
-    )?;
-    let mut names = HashMap::clone(&parent);
-    for (name, value, _) in own() {
-        work.pay(name.len() + value.len())?;
-        names.insert(name.clone().into_owned(), value.trim_ascii().to_owned());
+    let mut names = HashMap::new();
+    let inherited = parent
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_str()));
+    let own = own().map(|(name, value, _)| (name.as_ref(), value.trim_ascii()));
+    for (name, value) in inherited.chain(own) {
+        work.keep(NAME + name.len() + value.len())?;
+        names.insert(name.to_owned(), value.to_owned());
     }
     Ok(names.into())
 }
 
-fn set(new: &mut New, name: &'static str, value: &str) {
-    match new.attributes.iter_mut().find(|(it, _)| *it == name) {
-        Some((_, old)) => value.clone_into(old),
-        None => new.attributes.push((name, value.to_owned())),
-    }
-}
-
 impl Plain<'_> {
     /// Finds the words that a person can see.
-    fn find_words(&mut self) {
-        let mut is_used = vec![false; self.elements.len()];
-        for element in &self.elements {
-            let links = element.links.iter().map(|(_, link)| *link);
-            for used in links.chain(element.copy) {
-                is_used[used] = true;
-            }
-        }
+    fn find_words(
+        &mut self,
+        is_used: &[bool],
+        is_left_out: &[bool],
+        work: &mut Work,
+    ) -> Result<()> {
         let mut is_hidden = vec![false; self.elements.len()];
         let mut lines: Vec<String> = Vec::new();
         let mut line_of = vec![None; self.elements.len()];
         for (index, element) in self.elements.iter().enumerate() {
-            let has = |name: &str, value: &str| {
-                let mut attributes = element.attributes.iter();
-                attributes.any(|(own, it)| *own == name && it == value)
-            };
-            let is_store = matches!(element.name, "defs" | "symbol");
-            let parent = element.parent;
-            is_hidden[index] = has("display", "none")
-                || !is_used[index] && (is_store || parent.is_some_and(|parent| is_hidden[parent]));
+            let is_store = matches!(element.name(), "defs" | "symbol");
+            let parent = element.parent();
+            let has_no_place =
+                is_store || is_left_out[index] || parent.is_some_and(|parent| is_hidden[parent]);
+            is_hidden[index] =
+                element.has("display", "none", work)? || !is_used[index] && has_no_place;
             line_of[index] = parent.and_then(|parent| line_of[parent]);
-            if element.name == "text" && line_of[index].is_none() && !is_hidden[index] {
+            if element.name() == "text" && line_of[index].is_none() && !is_hidden[index] {
                 line_of[index] = Some(lines.len());
                 lines.push(String::new());
             }
         }
         // The parts of a line in the order of the file.
-        let mut open = vec![(0, 0)];
-        while let Some((index, child)) = open.last_mut() {
-            let element = &self.elements[*index];
-            match element.children.get(*child) {
+        let mut open = vec![self.elements[0].children(work)?.iter()];
+        let mut inside = vec![0];
+        while let (Some(children), Some(&index)) = (open.last_mut(), inside.last()) {
+            match children.next() {
                 Some(Child::Text(text)) => {
-                    if let Some(line) = line_of[*index].filter(|_| !is_hidden[*index]) {
+                    work.pay(text.len())?;
+                    self.letters.extend(text.chars());
+                    if let Some(line) = line_of[index].filter(|_| !is_hidden[index]) {
                         lines[line].push_str(text);
                     }
-                    *child += 1;
                 }
                 Some(Child::Element(next)) => {
-                    *child += 1;
-                    open.push((*next, 0));
+                    open.push(self.elements[*next].children(work)?.iter());
+                    inside.push(*next);
                 }
-                None => drop(open.pop()),
+                None => {
+                    open.pop();
+                    inside.pop();
+                }
             }
         }
         for line in lines {
-            let words = line.split_whitespace().collect::<Vec<_>>().join(" ");
+            let words = in_one_line(&line);
+            work.keep(words.len())?;
             self.fonts.letters.extend(words.chars());
             for c in words.chars().filter(|c| !c.is_whitespace()) {
                 *self.characters.entry(c).or_default() += 1;
             }
             add_line(&mut self.words, &words);
         }
+        Ok(())
     }
 }
 
@@ -888,12 +976,6 @@ impl Notes {
         ];
         all.into_iter().flatten().collect()
     }
-}
-
-fn words(node: Node) -> String {
-    let texts = node.descendants().filter(Node::is_text);
-    let texts = texts.filter_map(|text| text.text()).collect::<String>();
-    texts.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 pub fn add_line(text: &mut String, line: &str) {

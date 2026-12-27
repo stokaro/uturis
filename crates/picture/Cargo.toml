@@ -18,7 +18,7 @@ default = ["tiff-lzma", "tiff-zstd"]
 tiff-lzma = ["dep:lzma-rust2"]
 tiff-zstd = ["dep:ruzstd"]
 # Draws SVG files. `resvg` and the fonts make a program larger, so it is off.
-svg = ["dep:data-url", "dep:fontdb", "dep:resvg", "dep:svgtypes"]
+svg = ["dep:data-url", "dep:fontdb", "dep:resvg", "dep:skrifa", "dep:svgtypes"]
 
 [dependencies]
 uturis-base = { path = "../base" }
@@ -44,6 +44,7 @@ weezl = "0.1.12"
 data-url = { version = "0.3.2", optional = true }
 fontdb = { version = "0.24.0", default-features = false, features = ["fs", "std"], optional = true }
 resvg = { version = "0.51.0", default-features = false, features = ["fontdb", "raster-images"], optional = true }
+skrifa = { version = "0.50.0", default-features = false, features = ["std"], optional = true }
 svgtypes = { version = "0.16.2", optional = true }
 
 [dev-dependencies]
