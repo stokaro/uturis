@@ -52,7 +52,7 @@ fn code() -> Result<()> {
     // two would look at them too.
     cargo("fmt -- --check")?;
     // `features` has the checks without `svg`.
-    let all = "--workspace --features uturis-picture/svg --locked";
+    let all = "--workspace --features uturis-picture/svg,uturis-picture/heic --locked";
     cargo(&format!(
         "clippy {all} --all-targets --no-deps -- -D warnings"
     ))?;
@@ -72,6 +72,7 @@ fn features() -> Result<()> {
             "formats",
         ),
         ("uturis-picture", " --features svg", "svg"),
+        ("uturis-picture", " --features heic", "heic"),
         ("uturis-pdf", "", "pages"),
         ("uturis-text", "", "formats"),
     ] {
