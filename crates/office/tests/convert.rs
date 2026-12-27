@@ -111,3 +111,43 @@ fn a_locked_part_is_not_an_absent_part() {
         Err(Error::Package(package::Failure::PasswordNeeded))
     ));
 }
+
+#[test]
+fn the_text_includes_the_rendered_list_number_once() {
+    let mut files = office::docx().parts;
+    let mut replace = |name: &str, old: &str, new: &str| {
+        let (_, data) = files.iter_mut().find(|(path, _)| path == name).unwrap();
+        let xml = std::str::from_utf8(data).unwrap();
+        assert!(xml.contains(old));
+        *data = xml.replace(old, new).into_bytes();
+    };
+    replace(
+        "word/document.xml",
+        r#"<w:pStyle w:val="Heading1"/>"#,
+        r#"<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>"#,
+    );
+    replace(
+        "word/_rels/document.xml.rels",
+        "</Relationships>",
+        r#"<Relationship Id="rId90" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/></Relationships>"#,
+    );
+    replace(
+        "[Content_Types].xml",
+        "</Types>",
+        r#"<Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/></Types>"#,
+    );
+    files.push(("word/numbering.xml".into(), br#"<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+    <w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum>
+    <w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>"#.to_vec()));
+    let bytes = office::pack(&files);
+    let directory = Directory(files);
+    let stop = Stop::new();
+    let parts = package::Package::open(&directory, package::Budget::default(), &stop).unwrap();
+    let input = Input::new(&bytes, &Limits::default(), &stop)
+        .unwrap()
+        .with_parts(&parts);
+    let result = convert(input, Kind::Docx).unwrap();
+    for text in [result.text, result.shown] {
+        assert!(text.starts_with("1. Headingword"), "{text}");
+    }
+}

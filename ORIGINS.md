@@ -34,3 +34,6 @@ This list has all code in the repository that comes from another project, with t
 | crates/office/LICENSE-IJG | jpeg-encoder 0.7.1 | crates.io release | IJG | License notice only |
 
 - HEIC. The three invented pictures in crates/picture/tests/heic come from stokaro/depaper, 020355f2c62be8fab8542db975f6794226a52b74, crates/test-documents/files (MIT). The conversion follows crates/processing/src/job/picture_file.rs there. The optional decoder uses craft-heif from storytold/craft-libs c09cc994ba803972cbf7ae7f0c911035a6f43ce4 and heic-rs 0.1.4 (MIT OR Apache-2.0). See [its notice](crates/picture/HEIC-NOTICE).
+
+- Word list labels in crates/office/src/libraries/word.rs come from stokaro/depaper e76cc0c5bccb2702c4b1a1585106d9221eaa0150 (MIT). Collect them before limiting the preview to the requested pages.
+- The 44 workbook and page tests in crates/odf-sheets/tests/tables.rs come from stokaro/depaper 5ce43e0 (MIT). Only crate names and import order changed.
