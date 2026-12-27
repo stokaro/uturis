@@ -17,6 +17,8 @@ default = ["tiff-lzma", "tiff-zstd"]
 # `NotSupported`. They are for a program that must not have such code. Few files need them.
 tiff-lzma = ["dep:lzma-rust2"]
 tiff-zstd = ["dep:ruzstd"]
+# Draws SVG files. `resvg` and the fonts make a program larger, so it is off.
+svg = ["dep:data-url", "dep:fontdb", "dep:resvg", "dep:svgtypes"]
 
 [dependencies]
 uturis-base = { path = "../base" }
@@ -37,3 +39,12 @@ flate2 = "1"
 lzma-rust2 = { version = "0.27.0", default-features = false, features = ["std", "xz"], optional = true }
 ruzstd = { version = "0.9.1", optional = true }
 weezl = "0.1.12"
+# These draw an SVG, choose its fonts, and read its values and the pictures inside of it. All
+# except `resvg` are in the versions that `resvg` uses.
+data-url = { version = "0.3.2", optional = true }
+fontdb = { version = "0.24.0", default-features = false, features = ["fs", "std"], optional = true }
+resvg = { version = "0.51.0", default-features = false, features = ["fontdb", "raster-images"], optional = true }
+svgtypes = { version = "0.16.2", optional = true }
+
+[dev-dependencies]
+base64 = "0.23.1"

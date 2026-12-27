@@ -718,3 +718,16 @@ fn a_big_tiff_is_a_tiff() {
         assert_eq!(at(&picture, 2, 1), [gray, gray, gray, 255]);
     }
 }
+
+#[cfg(not(feature = "svg"))]
+#[test]
+fn a_program_without_drawings_still_knows_an_svg() {
+    use uturis_picture::{Drawing, Fonts};
+
+    let open =
+        |file: &[u8]| Drawing::open(file, |_| Fonts::new(), &Limits::default(), &Stop::new()).err();
+    let svg = b"<svg xmlns='http://www.w3.org/2000/svg'></svg>";
+    assert_eq!(Format::detect(svg, None), Some(Format::Svg));
+    assert!(matches!(open(svg), Some(Error::NotSupported { .. })));
+    assert!(matches!(open(b"<rss></rss>"), Some(Error::UnknownFormat)));
+}

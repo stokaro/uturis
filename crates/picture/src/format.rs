@@ -2,6 +2,8 @@ use std::ffi::OsStr;
 
 use image::ImageFormat;
 
+use crate::svg;
+
 /// The formats that this crate knows. It does not read all of them, see [`Format::is_supported`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -24,14 +26,18 @@ pub enum Format {
     /// PBM, PGM, PPM and PAM
     Pnm,
     Qoi,
+    /// It says what to draw, and has no pixels. [`Drawing`](crate::Drawing) reads it, and not
+    /// [`PictureFile`](crate::PictureFile).
+    Svg,
     Tga,
     Tiff,
     WebP,
 }
 
 impl Format {
-    /// How many bytes from the start of a file are enough for [`Format::detect`].
-    pub const HEAD: usize = 64;
+    /// How many bytes from the start of a file are enough for [`Format::detect`]. An SVG can begin
+    /// with a long comment.
+    pub const HEAD: usize = 4096;
 
     /// Finds the format from the first bytes of a file.
     ///
@@ -42,14 +48,16 @@ impl Format {
             Ok(format) => Self::from_image(format),
             // BigTIFF
             Err(_) if head.starts_with(b"II+\0") || head.starts_with(b"MM\0+") => Some(Self::Tiff),
+            Err(_) if svg::is_svg(head) => Some(Self::Svg),
             Err(_) => heif(head).or(hint.filter(|hint| *hint == Self::Tga)),
         }
     }
 
-    /// Whether this build reads the format. If it does not, [`PictureFile::open`] gives
+    /// Whether [`PictureFile`] reads the format. If it does not, [`PictureFile::open`] gives
     /// [`Error::NotSupported`].
     ///
     /// [`Error::NotSupported`]: uturis_base::Error::NotSupported
+    /// [`PictureFile`]: crate::PictureFile
     /// [`PictureFile::open`]: crate::PictureFile::open
     #[must_use]
     pub fn is_supported(self) -> bool {
@@ -66,6 +74,9 @@ impl Format {
             .any(|own| extension.eq_ignore_ascii_case(own))
         {
             return Some(Self::Heic);
+        }
+        if extension.eq_ignore_ascii_case("svg") {
+            return Some(Self::Svg);
         }
         ImageFormat::from_extension(extension).and_then(Self::from_image)
     }
@@ -101,7 +112,7 @@ impl Format {
     /// `None` for a format that this build does not read.
     pub(crate) fn to_image(self) -> Option<ImageFormat> {
         Some(match self {
-            Self::Avif | Self::Heic => return None,
+            Self::Avif | Self::Heic | Self::Svg => return None,
             Self::Bmp => ImageFormat::Bmp,
             Self::Dds => ImageFormat::Dds,
             Self::Exr => ImageFormat::OpenExr,
