@@ -7,7 +7,7 @@ These rules apply to people and to coding agents.
 ## Borders
 
 - Only viewing. No crate changes or saves a file of a user.
-- No user interface, server, database or settings file, no network, no other program, and nothing that knows archives. A viewer application is planned for later. Do not build for it yet.
+- No user interface, server, database or settings file, no network, no other program except a copy of the current application started by uturis-child, and nothing that knows archives. A viewer application is planned for later. Do not build for it yet.
 - The caller gives the limits for pixels, memory and time, and can stop the work at any moment. Files come from strangers, so each new reader needs a test with damaged files and with files that are too large.
 - What could not be shown is a value that the caller gets. Nothing is left out silently.
 - No `unsafe` code. Each crate takes the lints of the workspace with `[lints] workspace = true`.

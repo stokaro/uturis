@@ -93,3 +93,17 @@ fn nothing_is_read_after_a_stop() {
     // The file itself can be used again.
     assert!(file.decode(&request, &Stop::new()).is_ok());
 }
+
+#[test]
+fn a_gif_with_millions_of_short_blocks_stops_while_opening() {
+    // One pixel, then a comment with no terminating block or trailer.
+    let mut bytes =
+        b"GIF89a\x01\0\x01\0\x80\0\0\0\0\0\xff\xff\xff,\0\0\0\0\x01\0\x01\0\0\x02\x02D\x01\0!\xfe"
+            .to_vec();
+    bytes.extend([1, b'x'].into_iter().cycle().take(60_000_000));
+    let stop = Stop::new().with_time_limit(Duration::from_millis(10));
+    let start = Instant::now();
+    let result = PictureFile::from_bytes(&bytes, None, &Limits::default(), &stop);
+    assert!(matches!(result, Err(Error::OutOfTime)));
+    assert!(start.elapsed() < MOST);
+}

@@ -922,5 +922,33 @@ fn missing_sample_format_means_unsigned_even_for_32_bit_rgb() {
                 "{result:?}"
             );
         }
+  }
+}
+
+#[test]
+fn a_tiny_fax_cannot_reserve_a_huge_tile_row() {
+    let mut limits = Limits::default();
+    limits.decoder_bytes = 2 << 20;
+    for compression in [2, 3, 4, 32771] {
+        let tags = [
+            (259, compression),
+            (262, 0),
+            (322, 1 << 31),
+            (323, 16),
+            (324, 8),
+            (325, 128),
+        ];
+        let bytes = file(16, 16, &tags, &[0; 128]);
+        let result = decode_with(&bytes, &Request::within(8), &limits);
+        assert!(
+            matches!(
+                result,
+                Err(Error::Limit {
+                    kind: LimitKind::DecoderBytes,
+                    ..
+                })
+            ),
+            "{result:?}"
+        );
     }
 }

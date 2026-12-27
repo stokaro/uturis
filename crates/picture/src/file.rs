@@ -198,7 +198,7 @@ impl<R: Read + Seek> PictureFile<R> {
     /// Reads the head of one frame, and no pixels.
     ///
     /// It can fail for a damaged file whose picture [`PictureFile::decode`] still shows with gaps,
-    /// such as a JPEG with an unknown marker after its size. So an error here does not mean that there
+    /// such as a JPEG with a second beginning after its size. So an error here does not mean that there
     /// is nothing to see.
     ///
     /// # Errors
@@ -238,7 +238,7 @@ impl<R: Read + Seek> PictureFile<R> {
         }
         let mut decoded = decoded.map_err(|error| explain(error, reason))?;
         if reason == Gap::Damaged && matches!(format, Format::Jpeg | Format::Png) {
-            decoded.forget_counts(format == Format::Jpeg);
+            decoded.forget_counts();
         }
         pixels::finish(decoded, reason, request.size, stop)
     }
