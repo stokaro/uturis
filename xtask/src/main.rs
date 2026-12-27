@@ -63,6 +63,7 @@ fn features() -> Result<()> {
         ("uturis-picture", " --features tiff-lzma", "tiff"),
         ("uturis-picture", " --features tiff-zstd", "tiff"),
         ("uturis-pdf", "", "pages"),
+        ("uturis-text", "", "formats"),
     ] {
         let build = format!("--package {package} --locked --no-default-features{features}");
         cargo(&format!(
