@@ -44,6 +44,10 @@ pub enum Error {
     NoSuchPage { index: u32, count: u32 },
     /// The file is encrypted, and the password is missing or wrong.
     PasswordNeeded,
+    /// The requested package part is absent.
+    MissingPart,
+    /// A package has several entries for the requested name.
+    DuplicatePart,
     /// The file needs more than the caller allows.
     Limit {
         kind: LimitKind,
@@ -86,6 +90,8 @@ impl fmt::Display for Error {
                 "there is no page {index}: the file has {count}, and the first one is 0"
             ),
             Self::PasswordNeeded => formatter.write_str("the file needs a password"),
+            Self::MissingPart => formatter.write_str("the package part is missing"),
+            Self::DuplicatePart => formatter.write_str("the package part occurs more than once"),
             Self::Limit {
                 kind,
                 most,

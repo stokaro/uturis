@@ -1513,6 +1513,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "uturis-office"
+version = "0.0.0"
+dependencies = [
+ "uturis-base",
+]
+
+[[package]]
 name = "uturis-pdf"
 version = "0.0.0"
 dependencies = [
