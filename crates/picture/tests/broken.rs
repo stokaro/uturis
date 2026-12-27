@@ -277,13 +277,19 @@ fn bytes_that_do_not_belong_into_a_jpeg_change_nothing() {
         &[1, 2, 3, 4, 5],
     ];
     let with = |place: usize, extra: &[u8]| [&bytes[..place], extra, &bytes[place..]].concat();
-    for &place in &places {
+    for (index, &place) in places.iter().enumerate() {
+        let before = index.checked_sub(1).map(|index| bytes[places[index] + 1]);
+        let is_after_table = matches!(before, Some(0xc4 | 0xdb));
         for extra in short {
             let bytes = with(place, extra);
             let what = || format!("{extra:?} at {place}");
-            let picture = decode(&bytes, &Request::full()).unwrap();
-            assert_eq!(picture.not_shown, [], "{}", what());
+            let picture = decode(&bytes, &Request::full().with_gaps()).unwrap();
             assert!(picture.pixels == whole.pixels, "{}", what());
+            // Behind a table, they can be its last numbers.
+            let is_harmless = !is_after_table || extra.iter().all(|byte| matches!(byte, 0 | 0xff));
+            assert_eq!(picture.not_shown.is_empty(), is_harmless, "{}", what());
+            let strict = decode(&bytes, &Request::full());
+            assert_eq!(strict.is_ok(), is_harmless, "{}", what());
             let info = open(&bytes).unwrap().info(0, &Stop::new()).unwrap();
             assert_eq!([info.width, info.height], [61, 90], "{}", what());
         }
@@ -328,6 +334,102 @@ fn a_jpeg_segment_without_its_marker_is_named() {
             assert_eq!(rows(&picture), Some((None, Gap::Damaged)), "{place}");
         }
     }
+}
+
+/// The bytes behind the new one move, and the last ones are not in the table any more.
+#[test]
+fn a_jpeg_table_with_a_byte_too_many_is_named() {
+    let image = DynamicImage::from(picture(61, 90).to_rgb8());
+    let bytes = encode(&image, ImageFormat::Jpeg);
+    let whole = decode(&bytes, &Request::full()).unwrap();
+    let places = segments(&bytes);
+    let mut named = 0;
+    for (index, &start) in places.iter().enumerate() {
+        if !matches!(bytes[start + 1], 0xc4 | 0xdb) {
+            continue;
+        }
+        for place in start + 4..places[index + 1] {
+            let mut damaged = bytes.clone();
+            damaged.insert(place, 9);
+            if let Ok(picture) = decode(&damaged, &Request::full().with_gaps()) {
+                let is_named = !picture.not_shown.is_empty();
+                assert!(is_named || picture.pixels == whole.pixels, "{place}");
+                named += usize::from(is_named);
+            }
+        }
+    }
+    assert!(named > 100, "{named}");
+}
+
+/// A gray JPEG with a restart after each row of blocks. Each of these rows is a JPEG of its own
+/// first, because the encoder writes no restarts.
+fn jpeg_with_restarts(width: u32, height: u32) -> Vec<u8> {
+    let part = |top: u32| {
+        let gray = |x: u32, y: u32| image::Luma([common::noise(x / 5, (top + y) / 2)]);
+        let image = image::GrayImage::from_fn(width, 8, gray);
+        let bytes = encode(&DynamicImage::from(image), ImageFormat::Jpeg);
+        let segments = segments(&bytes);
+        let scan = *segments.last().unwrap();
+        (bytes, scan)
+    };
+    let (first, scan) = part(0);
+    let mut head = first[..scan].to_vec();
+    let size = segments(&head_with_scan(&head))
+        .into_iter()
+        .find(|&place| head[place + 1] == 0xc0)
+        .unwrap();
+    head[size + 5..size + 7].copy_from_slice(&(height as u16).to_be_bytes());
+    let interval = (width.div_ceil(8) as u16).to_be_bytes();
+    head.extend([0xff, 0xdd, 0, 4, interval[0], interval[1]]);
+    let length = usize::from(u16::from_be_bytes([first[scan + 2], first[scan + 3]])) + 2;
+    head.extend(&first[scan..scan + length]);
+    for index in 0..height / 8 {
+        let (bytes, scan) = part(index * 8);
+        head.extend(&bytes[scan + length..bytes.len() - 2]);
+        head.extend([0xff, 0xd0 + (index % 8) as u8]);
+    }
+    // The last restart becomes the end.
+    *head.last_mut().unwrap() = 0xd9;
+    head
+}
+
+fn head_with_scan(head: &[u8]) -> Vec<u8> {
+    [head, &[0xff, 0xda]].concat()
+}
+
+/// After a mistake, the decoder goes on at the next restart, and shows the rows up to the cut.
+#[test]
+fn a_jpeg_that_is_damaged_and_cut_does_not_count_rows_that_are_there() {
+    let (width, height) = (160, 400);
+    let bytes = jpeg_with_restarts(width, height);
+    let whole = decode(&bytes, &Request::full()).unwrap();
+    assert_eq!(size(&whole), (width, height));
+    let differ = |picture: &Picture| {
+        let is_wrong = |y: &u32| (0..width).any(|x| at(picture, x, *y) != at(&whole, x, *y));
+        (0..height).filter(is_wrong).count() as u32
+    };
+    let data = *segments(&bytes).last().unwrap() + 10;
+    let (mut shown, mut goes_on) = (0, 0);
+    for round in 0..400 {
+        let place = data + round * 37 % ((bytes.len() - data) / 10);
+        let end = bytes.len() * (40 + round % 57) / 100;
+        let mut damaged = bytes[..end].to_vec();
+        damaged[place] ^= 1 << (round % 8);
+        let Ok(picture) = decode(&damaged, &Request::full().with_gaps()) else {
+            continue;
+        };
+        let wrong = differ(&picture);
+        let what = || format!("bit {} of {place}, cut at {end}", round % 8);
+        assert!(at_least(&picture) <= wrong, "{}: {wrong}", what());
+        assert_eq!(rows(&picture).unwrap().1, Gap::EndMissing, "{}", what());
+        shown += 1;
+        goes_on += usize::from(at_least(&picture) == 0 && wrong < height * 9 / 10);
+    }
+    assert!(shown > 300 && goes_on > 15, "{shown} {goes_on}");
+    // Without the damage, there is still a number.
+    let cut = decode(&bytes[..bytes.len() / 2], &Request::full().with_gaps()).unwrap();
+    assert_eq!(at_least(&cut), differ(&cut));
+    assert_eq!(rows(&cut).unwrap().0, Some(at_least(&cut)));
 }
 
 /// Otherwise the places could fill the memory.
