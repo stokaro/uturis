@@ -28,6 +28,10 @@ and set publish to false. Keep the original crate names as dependency aliases.
 * GridCraft engine uses our sheet-pdf so the caller need not patch gridcraft-pdf.
 * DeckCraft fonts takes the font from last-font. Its text and render crates
   must share that database type. Use craft-font-catalog and craft-text directly to avoid bringing in the application behavior and UI macros. Keep the font build script.
+* For Craft PDF, keep only the writer (`src/write.rs` and `src/write/print.rs`),
+  link checks (`src/link.rs`), their module declarations, the two writer
+  dependencies and the notices. Omit the optional SVG writer. The office
+  converter never reads or decrypts a PDF with this crate.
 * WordCraft PDF uses the local Craft PDF. Both must use the same Krilla fork.
   Copy its ICC profiles, SOURCE.json and README.craft.md from craft-libs and
   the license files from licenses/pdf-writer. Use the pdf-writer revision in

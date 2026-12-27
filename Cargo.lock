@@ -3690,7 +3690,6 @@ dependencies = [
 name = "uturis-craft-pdf"
 version = "0.1.0"
 dependencies = [
- "serde",
  "thiserror 2.0.24",
  "uturis-krilla",
 ]
