@@ -176,6 +176,7 @@ mod samples;
 mod tiff;
 mod whole;
 
-pub use file::{Picture, PictureFile, Pixels, Request, Size};
+pub use file::{PictureFile, Request, Size};
 pub use format::Format;
 pub use info::{Channels, Direction, Info, JpegInfo, Profile, Resolution};
+pub use uturis_base::{Picture, Pixels};

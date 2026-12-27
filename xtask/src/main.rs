@@ -42,17 +42,27 @@ fn main() -> ExitCode {
 }
 
 fn code() -> Result<()> {
-    cargo("fmt --all -- --check")?;
-    cargo("clippy --workspace --all-targets --locked -- -D warnings")?;
+    // The copies in vendor/ keep the form of their projects. With `--all`, or without `--no-deps`, these
+    // two would look at them too.
+    cargo("fmt -- --check")?;
+    cargo("clippy --workspace --all-targets --no-deps --locked -- -D warnings")?;
     cargo("test --workspace --locked")
 }
 
-/// A program can leave out the decoders of LZMA and Zstandard, one of them or both.
+/// A program can leave out the decoders of LZMA and Zstandard for pictures, one of them or both, and
+/// the ciphers for PDF files.
 fn features() -> Result<()> {
-    for features in ["", " --features tiff-lzma", " --features tiff-zstd"] {
-        let package = format!("--package uturis-picture --locked --no-default-features{features}");
-        cargo(&format!("clippy {package} --all-targets -- -D warnings"))?;
-        cargo(&format!("test {package} --test tiff"))?;
+    for (package, features, test) in [
+        ("uturis-picture", "", "tiff"),
+        ("uturis-picture", " --features tiff-lzma", "tiff"),
+        ("uturis-picture", " --features tiff-zstd", "tiff"),
+        ("uturis-pdf", "", "pages"),
+    ] {
+        let build = format!("--package {package} --locked --no-default-features{features}");
+        cargo(&format!(
+            "clippy {build} --all-targets --no-deps -- -D warnings"
+        ))?;
+        cargo(&format!("test {build} --test {test}"))?;
     }
     Ok(())
 }

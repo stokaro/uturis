@@ -236,4 +236,24 @@ fn the_texts_of_the_notes_say_what_the_result_shows() {
         NotShown::Depth { bits: 16 }.to_string(),
         "the colors have 16 bits for each channel, and only 8 are shown"
     );
+    for (what, text) in [
+        (
+            NotShown::Images { count: 2 },
+            "pictures that could not be decoded: 2",
+        ),
+        (
+            NotShown::Characters { count: 3 },
+            "characters that are left out, because the file does not have their font: 3",
+        ),
+        (
+            NotShown::Fonts { count: 1 },
+            "fonts that could not be read: 1",
+        ),
+        (
+            NotShown::Annotations { count: 4 },
+            "notes and form fields that are not drawn: 4",
+        ),
+    ] {
+        assert_eq!(what.to_string(), text);
+    }
 }
