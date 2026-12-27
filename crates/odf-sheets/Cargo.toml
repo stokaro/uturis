@@ -1,0 +1,65 @@
+[package]
+name = "uturis-odf-sheets"
+description = "Reads OpenDocument tables into the workbook of GridCraft"
+publish = false
+
+[lints]
+workspace = true
+
+[package.version]
+workspace = true
+
+[package.edition]
+workspace = true
+
+[package.rust-version]
+workspace = true
+
+[package.license]
+workspace = true
+
+[package.repository]
+workspace = true
+
+[dependencies.craft-odf]
+git = "https://github.com/storytold/craft-libs"
+rev = "c09cc994ba803972cbf7ae7f0c911035a6f43ce4"
+
+[dependencies.craft-xml]
+git = "https://github.com/storytold/craft-libs"
+rev = "c09cc994ba803972cbf7ae7f0c911035a6f43ce4"
+
+[dependencies.deckcraft-model]
+git = "https://github.com/storytold/deckcraft"
+rev = "d188f9f875820488b7f6bf67b1f32e23b11fd184"
+
+[dependencies.deckcraft-render]
+path = "../../vendor/deckcraft-render"
+package = "uturis-deckcraft-render"
+
+[dependencies.gridcraft-core]
+git = "https://github.com/storytold/gridcraft"
+rev = "75bd528a468fd42a1ad2855fd82a1d691c35bcec"
+
+[dependencies.gridcraft-engine]
+path = "../../vendor/gridcraft-engine"
+package = "uturis-gridcraft-engine"
+
+[dependencies.gridcraft-model]
+git = "https://github.com/storytold/gridcraft"
+rev = "75bd528a468fd42a1ad2855fd82a1d691c35bcec"
+
+[dependencies.gridcraft-pdf]
+path = "../../crates/sheet-pdf"
+package = "uturis-sheet-pdf"
+
+[dependencies.image]
+version = "0.25.10"
+default-features = false
+features = [ "png",]
+
+[dependencies.quick-xml]
+version = "0.42.0"
+
+[dependencies.uturis-odf-pages]
+path = "../odf-pages"

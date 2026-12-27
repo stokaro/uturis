@@ -14,6 +14,8 @@ concurrency:
 
 env:
   CARGO_INCREMENTAL: "0"
+  # Leave room for both builds of the Office engines on the runner.
+  CARGO_PROFILE_DEV_DEBUG: "0"
 
 # There is no cache. When it is needed, only main writes it, and pull requests
 # only read it.
@@ -21,7 +23,7 @@ jobs:
   check:
     name: check (${{ matrix.target }})
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 20
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -54,7 +56,7 @@ jobs:
           cp rust-toolchain.toml "$RUNNER_TEMP/outside"
           cp .github/outside.rs "$RUNNER_TEMP/outside/src/main.rs"
           cd "$RUNNER_TEMP/outside"
-          cargo add --git "https://github.com/$GITHUB_REPOSITORY" --rev "$COMMIT" uturis-base uturis-picture uturis-pdf
+          cargo add --git "https://github.com/$GITHUB_REPOSITORY" --rev "$COMMIT" uturis-base uturis-picture uturis-pdf uturis-office
           cargo run
         env:
           COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}

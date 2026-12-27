@@ -1,0 +1,25 @@
+[package]
+autotests = false
+name = "uturis-craft-pdf"
+description = "PDF writer for WordCraft"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/storytold/craft-libs"
+rust-version = "1.95"
+publish = false
+
+[features]
+default = []
+write = ["dep:krilla", "dep:thiserror"]
+
+[dependencies.krilla]
+optional = true
+default-features = false
+features = [ "raster-images",]
+path = "../../vendor/krilla"
+package = "uturis-krilla"
+
+[dependencies.thiserror]
+version = "2"
+optional = true

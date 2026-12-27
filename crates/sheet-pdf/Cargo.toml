@@ -1,0 +1,43 @@
+[package]
+name = "uturis-sheet-pdf"
+description = "Writes the pages of spreadsheets as PDF files with their fonts"
+publish = false
+
+[lints]
+workspace = true
+
+[package.version]
+workspace = true
+
+[package.edition]
+workspace = true
+
+[package.rust-version]
+workspace = true
+
+[package.license]
+workspace = true
+
+[package.repository]
+workspace = true
+
+[dependencies.image]
+version = "0.25.10"
+default-features = false
+features = [ "jpeg", "png",]
+
+[dependencies.krilla]
+default-features = false
+features = [ "raster-images", "rayon",]
+path = "../../vendor/krilla"
+package = "uturis-krilla"
+
+[dependencies.unicode-bidi]
+version = "0.3.18"
+
+[dependencies.wordcraft-fonts]
+git = "https://github.com/storytold/wordcraft"
+rev = "500d00048df5347924bb2d1c4c3221568e957bfc"
+
+[dependencies.uturis-pdf-pictures]
+path = "../pdf-pictures"

@@ -1,0 +1,58 @@
+[package]
+name = "uturis-odf-pages"
+description = "Reads OpenDocument presentations and drawings into the slides of DeckCraft"
+publish = false
+
+[lints]
+workspace = true
+
+[package.version]
+workspace = true
+
+[package.edition]
+workspace = true
+
+[package.rust-version]
+workspace = true
+
+[package.license]
+workspace = true
+
+[package.repository]
+workspace = true
+
+[dependencies.craft-math]
+git = "https://github.com/storytold/craft-libs"
+rev = "c09cc994ba803972cbf7ae7f0c911035a6f43ce4"
+
+[dependencies.craft-odf]
+git = "https://github.com/storytold/craft-libs"
+rev = "c09cc994ba803972cbf7ae7f0c911035a6f43ce4"
+
+[dependencies.craft-xml]
+git = "https://github.com/storytold/craft-libs"
+rev = "c09cc994ba803972cbf7ae7f0c911035a6f43ce4"
+
+[dependencies.deckcraft-geom]
+git = "https://github.com/storytold/deckcraft"
+rev = "d188f9f875820488b7f6bf67b1f32e23b11fd184"
+
+[dependencies.deckcraft-model]
+git = "https://github.com/storytold/deckcraft"
+rev = "d188f9f875820488b7f6bf67b1f32e23b11fd184"
+
+[dependencies.deckcraft-render]
+path = "../../vendor/deckcraft-render"
+package = "uturis-deckcraft-render"
+
+[dependencies.deckcraft-text]
+path = "../../vendor/deckcraft-text"
+package = "uturis-deckcraft-text"
+
+[dependencies.image]
+version = "0.25.10"
+default-features = false
+features = [ "png",]
+
+[dependencies.kurbo]
+version = "0.13.1"

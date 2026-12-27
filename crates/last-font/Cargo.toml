@@ -1,0 +1,24 @@
+[package]
+name = "uturis-last-font"
+description = "The built-in font of Depaper for slides"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+
+[package.version]
+workspace = true
+
+[package.edition]
+workspace = true
+
+[package.rust-version]
+workspace = true
+
+[package.license]
+workspace = true
+
+[package.repository]
+workspace = true

@@ -1,0 +1,57 @@
+[package]
+name = "uturis-wordcraft-pdf"
+version = "0.22.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "WordCraft PDF export (craft-pdf / Krilla): embedded font subsets with selectable text, links, outline, tagging"
+publish = false
+
+[dependencies.wordcraft-doc]
+git = "https://github.com/storytold/wordcraft"
+rev = "500d00048df5347924bb2d1c4c3221568e957bfc"
+
+[dependencies.wordcraft-geom]
+features = [ "image",]
+git = "https://github.com/storytold/wordcraft"
+rev = "500d00048df5347924bb2d1c4c3221568e957bfc"
+
+[dependencies.wordcraft-fonts]
+git = "https://github.com/storytold/wordcraft"
+rev = "500d00048df5347924bb2d1c4c3221568e957bfc"
+
+[dependencies.wordcraft-layout]
+git = "https://github.com/storytold/wordcraft"
+rev = "500d00048df5347924bb2d1c4c3221568e957bfc"
+
+[dependencies.craft-metafile]
+git = "https://github.com/storytold/craft-libs"
+rev = "c09cc994ba803972cbf7ae7f0c911035a6f43ce4"
+version = "=0.1.0"
+
+[dependencies.craft-pdf]
+default-features = false
+features = [ "write",]
+path = "../../vendor/craft-pdf"
+package = "uturis-craft-pdf"
+
+[dependencies.kurbo]
+version = "0.13"
+features = [ "serde",]
+
+[dependencies.image]
+version = "0.25"
+default-features = false
+
+[dependencies.thiserror]
+version = "2"
+
+[dependencies.log]
+version = "0.4"
+
+[dependencies.chrono]
+version = "0.4.45"
+default-features = false
+features = [ "std",]
+
+[target."cfg(all(target_arch = \"wasm32\", target_os = \"unknown\"))".dependencies.js-sys]
+version = "0.3"
