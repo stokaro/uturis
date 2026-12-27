@@ -43,7 +43,7 @@ mod symbol;
 
 #[cfg(test)]
 use breaking::{LINE_PITCH, break_opportunities, measure_str};
-pub use craft::text::lists::autonum;
+pub use craft_text::lists::autonum;
 #[cfg(test)]
 pub(crate) use layout::LAYOUT_PASSES;
 pub use layout::layout;

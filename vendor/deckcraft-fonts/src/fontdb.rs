@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
-use craft::font_catalog::{Catalog, FontEnv, Limits, Os, Source};
+use craft_font_catalog::{Catalog, FontEnv, Limits, Os, Source};
 use kurbo::BezPath;
 use skrifa::instance::{Location, LocationRef, Size};
 use skrifa::outline::{DrawSettings, OutlinePen};
@@ -406,7 +406,7 @@ struct CodepointRanges(Box<[(u32, u32)]>);
 #[cfg(not(target_arch = "wasm32"))]
 impl CoverageIndex {
     /// An unavailable or incomplete cmap is not evidence that the family lacks a glyph.
-    fn family_may_cover(&mut self, generation: u64, faces: &[craft::font_catalog::FaceInfo], family: &str, c: char) -> bool {
+    fn family_may_cover(&mut self, generation: u64, faces: &[craft_font_catalog::FaceInfo], family: &str, c: char) -> bool {
         if self.generation != generation {
             self.generation = generation;
             self.files.clear();
@@ -999,7 +999,7 @@ impl FontDb {
     pub fn load_system_fonts(&self) -> usize {
         let count = match self.scope {
             CatalogScope::Process => {
-                craft::font_catalog::app::rescan_now();
+                craft_font_catalog::app::rescan_now();
                 self.catalog.faces().len()
             }
             CatalogScope::Isolated => self.catalog.rescan(),
@@ -1038,7 +1038,7 @@ impl FontDb {
         self.is_loaded(family)
     }
 
-    fn add_catalog_face(&self, info: &craft::font_catalog::FaceInfo, data: &craft::font_catalog::FontData) {
+    fn add_catalog_face(&self, info: &craft_font_catalog::FaceInfo, data: &craft_font_catalog::FontData) {
         let present =
             |faces: &[Arc<FontFace>]| faces.iter().any(|f| f.family.eq_ignore_ascii_case(&info.family) && f.style.eq_ignore_ascii_case(&info.style));
         if present(&self.read_faces()) {
@@ -1145,7 +1145,7 @@ impl FontDb {
 
     /// The cataloged faces whose Windows family is `family` ("Segoe UI Semibold"): the catalogue
     /// lists them under their typographic family only.
-    fn legacy_faces(&self, family: &str) -> Vec<craft::font_catalog::FaceInfo> {
+    fn legacy_faces(&self, family: &str) -> Vec<craft_font_catalog::FaceInfo> {
         let key = norm(family);
         self.catalog.faces().iter().filter(|f| f.legacy_family.as_deref().is_some_and(|lf| norm(lf) == key)).cloned().collect()
     }
@@ -1779,7 +1779,7 @@ mod fallback_coverage_tests {
     fn preferred_fallback_skips_uncovered_family_and_rechecks_on_rescan() {
         const PREFERRED: &str = "Arial Unicode MS";
         const OTHER: &str = "Noto Color Emoji";
-        let scratch = craft::platform::temp::TempDir::new("dc-fallback-cov").unwrap();
+        let scratch = craft_platform::temp::TempDir::new("dc-fallback-cov").unwrap();
         let dir = scratch.path();
         let preferred = dir.join("z-preferred.ttf");
         let utf16 = |name: &str| name.encode_utf16().flat_map(u16::to_be_bytes).collect::<Vec<_>>();

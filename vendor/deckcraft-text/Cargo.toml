@@ -6,11 +6,10 @@ license = "MIT OR Apache-2.0"
 description = "DeckCraft text layout: runs to shaped glyph lines with bullets, indents, spacing, alignment, anchoring, autofit and caret hit testing"
 publish = false
 
-[dependencies.craft]
+[dependencies.craft-text]
 git = "https://github.com/storytold/craft-libs"
 rev = "c7f3ca30aba60683533097983e3a3a18eace6348"
 version = "0.1.0"
-features = [ "text",]
 
 [dependencies.deckcraft-model]
 git = "https://github.com/storytold/deckcraft"

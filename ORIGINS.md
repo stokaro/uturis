@@ -28,6 +28,6 @@ This list has all code in the repository that comes from another project, with t
 | vendor/craft-pdf | storytold/craft-libs, crates/pdf | c09cc994ba803972cbf7ae7f0c911035a6f43ce4 | MIT OR Apache-2.0 | Local Krilla |
 | vendor/krilla | storytold/craft-libs, vendor/krilla from krilla 0.8.2 at 3ffdf0588cf98050aad6edba51ca70162e1fb5b5 | c09cc994ba803972cbf7ae7f0c911035a6f43ce4 | MIT OR Apache-2.0 and CC0 for ICC | Renamed package, see README.craft.md |
 | vendor/gridcraft-engine | storytold/gridcraft, crates/engine | 75bd528a468fd42a1ad2855fd82a1d691c35bcec | MIT OR Apache-2.0 | Local sheet-pdf |
-| vendor/deckcraft-fonts, deckcraft-text, deckcraft-render | storytold/deckcraft, crates/fonts, text and render | d188f9f875820488b7f6bf67b1f32e23b11fd184 | MIT OR Apache-2.0 | Local last-font and the crates that must share its font database |
+| vendor/deckcraft-fonts, deckcraft-text, deckcraft-render | storytold/deckcraft, crates/fonts, text and render | d188f9f875820488b7f6bf67b1f32e23b11fd184 | MIT OR Apache-2.0 | Local last-font and direct dependencies on craft-font-catalog and craft-text |
 | vendor/wordcraft-pdf | storytold/wordcraft, crates/pdf | 500d00048df5347924bb2d1c4c3221568e957bfc | MIT OR Apache-2.0 | Local craft-pdf |
 | crates/office/LICENSE-IJG | jpeg-encoder 0.7.1 | crates.io release | IJG | License notice only |
