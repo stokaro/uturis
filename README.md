@@ -2,10 +2,19 @@
 
 Uturis is a Rust library that opens pictures, documents and formatted texts and draws them, so that a program can show them. It only shows files. It never changes one.
 
-It is at its start. Two crates exist:
+It is at its start. Three crates exist:
 
 - `uturis-base` has the small types that all crates share: how to stop the work, the limits, and the kinds of errors.
 - `uturis-picture` reads picture files (JPEG, PNG, TIFF, GIF, WebP, BMP and others) and gives their pixels, in full size or smaller.
+- `uturis-pdf` draws the pages of PDF files in any size.
+
+A program names them with a commit, and needs nothing else. There are no `[patch]` lines:
+
+```toml
+[dependencies]
+uturis-base = { git = "https://github.com/stokaro/uturis", rev = "<commit>" }
+uturis-pdf = { git = "https://github.com/stokaro/uturis", rev = "<commit>" }
+```
 
 The code comes from two projects that show files today, each in its own way:
 
@@ -28,6 +37,7 @@ A viewer application is planned for later. It is not a part of the present work,
 
 - [docs/decisions/structure.md](docs/decisions/structure.md) says which crates are planned, what they do and what they do not do.
 - [AGENTS.md](AGENTS.md) has the rules for people and coding agents. `cargo xtask check` runs all checks.
+- [docs/pdf-renderer.md](docs/pdf-renderer.md) has the changed copies of other libraries that draw PDF files.
 - [ORIGINS.md](ORIGINS.md) lists the code that comes from other projects.
 
 ## License

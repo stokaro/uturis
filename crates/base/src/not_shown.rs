@@ -2,7 +2,7 @@ use std::fmt;
 
 /// Something that the file has, and that a result does not show. A result carries a list of these.
 ///
-/// It has only what pictures and the pages of PDF files share. The texts are for logs, as those of
+/// It has what pictures and the pages of PDF files need. The texts are for logs, as those of
 /// [`Error`](crate::Error).
 ///
 /// A program names all kinds in its `match`, without `_`. A new kind then does not compile there,
@@ -20,6 +20,24 @@ pub enum NotShown {
     },
     /// The colors have this many bits for each channel, and the result has 8.
     Depth { bits: u8 },
+    /// Pictures inside of a page, or the masks of pictures, could not be decoded or are over a
+    /// limit. The page is without them.
+    Images {
+        /// How many. One that the page shows twice counts twice.
+        count: u32,
+    },
+    /// Characters of a text are left out, because the file does not have the font, and nobody knows
+    /// how they look. Their place is empty.
+    Characters { count: u32 },
+    /// Fonts in the file could not be read. Their text is shown with another font, and characters
+    /// that this one does not have are left out.
+    Fonts {
+        /// How many. One that the page chooses twice counts twice.
+        count: u32,
+    },
+    /// Notes, stamps, form fields with a value, links with a frame, and other things that are on a page
+    /// and not a part of its contents. Those that nobody would see anyway do not count.
+    Annotations { count: u32 },
 }
 
 /// Why a part is missing. A `match` names both kinds, for the same reason as with [`NotShown`].
@@ -79,6 +97,20 @@ impl fmt::Display for NotShown {
                 formatter,
                 "the colors have {bits} bits for each channel, and only 8 are shown"
             ),
+            Self::Images { count } => {
+                write!(formatter, "pictures that could not be decoded: {count}")
+            }
+            Self::Characters { count } => write!(
+                formatter,
+                "characters that are left out, because the file does not have their font: {count}"
+            ),
+            Self::Fonts { count } => write!(formatter, "fonts that could not be read: {count}"),
+            Self::Annotations { count } => {
+                write!(
+                    formatter,
+                    "notes and form fields that are not drawn: {count}"
+                )
+            }
         }
     }
 }

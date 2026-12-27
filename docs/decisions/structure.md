@@ -4,13 +4,13 @@ Issue: [#1](https://github.com/stokaro/uturis/issues/1). Date: 2026-12-26.
 
 The owner decided on this day: the code for viewing gets a repository of its own, it is public and under the MIT License, and it only shows files. Everything else on this page comes from a comparison of the code in [ArcForge](https://github.com/stokaro/arcforge) and [Depaper](https://github.com/stokaro/depaper). Another choice needs a changed record.
 
-`uturis-base` and `uturis-picture` exist. The second one has the code of ArcForge and the kinds of TIFF of Depaper. HEIC ([#5](https://github.com/stokaro/uturis/issues/5)) and SVG ([#6](https://github.com/stokaro/uturis/issues/6)) are planned for it. The other crates are planned.
+`uturis-base`, `uturis-picture` and `uturis-pdf` exist. The second one has the code of ArcForge and the kinds of TIFF of Depaper, and the third one the renderer of ArcForge. HEIC ([#5](https://github.com/stokaro/uturis/issues/5)) and SVG ([#6](https://github.com/stokaro/uturis/issues/6)) are planned for it. The other crates are planned.
 
 ## The crates
 
 | Crate | What it does | Where the code comes from |
 | --- | --- | --- |
-| `uturis-base` | The small types that all others share: stop the work, a time limit, the limits of the caller, the kinds of errors | new, for both programs ([#15](https://github.com/stokaro/uturis/issues/15)) |
+| `uturis-base` | The small types that all others share: stop the work, a time limit, the limits of the caller, the kinds of errors, the pixels of a result and what they do not show | new, for both programs ([#15](https://github.com/stokaro/uturis/issues/15)) |
 | `uturis-picture` | Reads a picture file and gives pixels: size, direction, frames, a smaller version, a list of what could not be read | ArcForge `crates/ui-egui/src/preview_image*.rs`; Depaper `crates/processing/src/job/picture_file.rs`, `tiff_file.rs`, `svg.rs` |
 | `uturis-pdf` | Opens a PDF file and draws its pages as pixels, with an estimate of the work before it begins | ArcForge `crates/ui-egui/src/preview_pdf/` (hayro); Depaper `crates/processing/src/job/viewer.rs` (PDFium) |
 | `uturis-text` | Shows files that are a text with a structure: HTML without scripts, Markdown, source code, tables, books and similar | ArcForge `crates/core/src/formatted*`, `crates/ui-egui/src/preview_syntax.rs` |
@@ -26,13 +26,13 @@ The four large ones are enough for a viewer: each file becomes a picture, a PDF 
 - The caller gives the limits for pixels, memory and time, and can stop the work at any moment. The section [Limits](#limits) has the defaults.
 - Nothing is left out silently. What could not be shown is a value of a type and not only a text, because each program has its own languages.
 - No connection to the network, and no program is started.
-- `unsafe_code = "forbid"` in all crates.
+- `unsafe_code = "forbid"` in all crates of the workspace. The changed copies in `vendor/` keep the rules of their projects.
 
 ## How the crates work with the programs
 
 **No circle between the repositories.** ArcForge uses these crates, so they cannot use ArcForge. `uturis-office` defines a small interface for packages such as `docx`, and the caller hands over the implementation: ArcForge its core, Depaper `arcforge-sdk`. Writing is needed only for a changed copy that a library reads, and never for the file of the user. See [#7](https://github.com/stokaro/uturis/issues/7).
 
-**Changed copies of libraries.** ArcForge uses changed copies of `hayro-syntax` and `hayro-font`. They are under MIT or Apache-2.0 and keep their notices. `hayro` and `hayro-interpret` need them by name, so copies with other names would mean a copy of the whole family. Both changed copies live in this repository, and each program that uses `uturis-pdf` has the same `[patch.crates-io]` lines with the same commit. `uturis-pdf` uses something that only the changed copies have, so it does not compile without these lines, and nobody loses the limits by accident. The replacements of Depaper for `krilla` and `gridcraft-pdf` follow the same rule, if [#8](https://github.com/stokaro/uturis/issues/8) finds no better way.
+**Changed copies of libraries.** `uturis-pdf` needs changed copies of `hayro-syntax` and `hayro-font`. They are under MIT or Apache-2.0 and keep their notices. The copies are in `vendor/` and have names of their own, such as `uturis-hayro-syntax`. `hayro` and `hayro-interpret` need them by name, so these two are there as well, with the source of upstream and another `Cargo.toml`. That is 460 KB more, and in return a program needs no `[patch.crates-io]` lines, and cannot lose the limits by accident. The first version of this record had chosen such lines ([#17](https://github.com/stokaro/uturis/issues/17)). [The renderer for PDF files](../pdf-renderer.md) has the changes and the way to update them. The replacements of Depaper for `krilla` and `gridcraft-pdf` follow the same rule, if [#8](https://github.com/stokaro/uturis/issues/8) finds no better way.
 
 **The pages of PDF files begin with hayro.** It draws only the contents of a page: no notes, no form fields, and no text that a program could select. Depaper keeps PDFium until both are compared with the same files ([#9](https://github.com/stokaro/uturis/issues/9)).
 

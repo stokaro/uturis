@@ -52,9 +52,9 @@ jobs:
         run: |
           cargo new --quiet --vcs none "$RUNNER_TEMP/outside"
           cp rust-toolchain.toml "$RUNNER_TEMP/outside"
+          cp .github/outside.rs "$RUNNER_TEMP/outside/src/main.rs"
           cd "$RUNNER_TEMP/outside"
-          cargo add --git "https://github.com/$GITHUB_REPOSITORY" --rev "$COMMIT" uturis-base uturis-picture
-          echo 'use {uturis_base as _, uturis_picture as _}; fn main() {}' > src/main.rs
+          cargo add --git "https://github.com/$GITHUB_REPOSITORY" --rev "$COMMIT" uturis-base uturis-picture uturis-pdf
           cargo run
         env:
           COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}

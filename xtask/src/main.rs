@@ -39,9 +39,13 @@ fn main() -> ExitCode {
 }
 
 fn code() -> Result<()> {
-    cargo("fmt --all -- --check")?;
-    cargo("clippy --workspace --all-targets --locked -- -D warnings")?;
-    cargo("test --workspace --locked")
+    // The copies in vendor/ keep the form of their projects. With `--all`, or without `--no-deps`, these
+    // two would look at them too.
+    cargo("fmt -- --check")?;
+    cargo("clippy --workspace --all-targets --no-deps --locked -- -D warnings")?;
+    cargo("test --workspace --locked")?;
+    // A program can leave out the ciphers.
+    cargo("test --package uturis-pdf --no-default-features --test pages --locked")
 }
 
 fn licenses() -> Result<()> {

@@ -1,6 +1,9 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "xtask"]
+# Changed copies of the crates that draw PDF files, see docs/pdf-renderer.md. They keep the lints and
+# the tests of their own projects.
+exclude = ["vendor"]
 
 [workspace.package]
 version = "0.0.0"

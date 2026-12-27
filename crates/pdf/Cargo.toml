@@ -1,0 +1,33 @@
+[package]
+name = "uturis-pdf"
+description = "Draws the pages of PDF files"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = ["encryption"]
+# Opens encrypted files that need no password. Without it, a program has no ciphers.
+encryption = ["hayro-syntax/encryption"]
+
+[dependencies]
+uturis-base = { path = "../base" }
+# Finds the fonts of the computer. It loads fontconfig when it runs, so a Linux computer without it can
+# build and use the crate, and has no fonts to offer.
+fontique = { version = "0.13.0", features = ["fontconfig-dlopen"] }
+# Changed copies, see docs/pdf-renderer.md.
+hayro = { package = "uturis-hayro", path = "../../vendor/hayro" }
+hayro-font = { package = "uturis-hayro-font", path = "../../vendor/hayro-font" }
+hayro-syntax = { package = "uturis-hayro-syntax", path = "../../vendor/hayro-syntax", default-features = false }
+# The version of `hayro-font`.
+skrifa = "0.50.0"
+
+[dev-dependencies]
+flate2 = "1"
+image = { version = "0.25.10", default-features = false, features = ["jpeg"] }
