@@ -96,11 +96,12 @@ pub(crate) fn decode(
     let end: &[u8] = if is_cut { &[0xff, 0xd9] } else { &[] };
     let overlay = Overlay::new(&mut *input, Default::default(), end).fill(&scan.filled);
     let mut source = Source::new(overlay, stop);
-    let (decoded, missing) = decode_with(&mut source, &scan, size, limits, true);
+    let (decoded, rest) = decode_with(&mut source, &scan, size, limits, true);
+    let missing = rest.filter(|rest| rest.is_end).map(|rest| rest.rows);
     match source.settle(decoded) {
-        Ok(decoded) if !is_cut && !scan.may_lack_segment => return Ok(decoded),
+        Ok(decoded) if !is_cut && !scan.has_lost_bytes => return Ok(decoded),
         Ok(decoded) if !is_cut => {
-            let error = Error::damaged("a segment of the JPEG has no marker");
+            let error = Error::damaged("some bytes of the JPEG are at a wrong place");
             allow_gap(error, may_have_gaps)?;
             return Ok(with_note(decoded, None));
         }
@@ -109,7 +110,7 @@ pub(crate) fn decode(
         Ok(_) => {}
         Err(error) => allow_gap(error, may_have_gaps)?,
     }
-    if missing == Some(head.height.into()) {
+    if rest.is_some_and(|rest| rest.rows == head.height.into()) {
         return Err(Error::damaged("no row of the JPEG can be read"));
     }
     drop(source);
@@ -156,18 +157,26 @@ fn with_note(mut decoded: Decoded, missing: Option<u32>) -> Decoded {
     decoded
 }
 
-/// `is_strict` makes an error of missing or damaged data. The number is that of the rows that are
-/// not decoded, if the decoder can tell.
+/// The rows that are not decoded.
+#[derive(Clone, Copy)]
+struct Rest {
+    rows: u32,
+    /// Whether there was no more data. After another problem, a decoder that is not strict goes on,
+    /// and a part of these rows is there after all.
+    is_end: bool,
+}
+
+/// `is_strict` makes an error of missing or damaged data. The rest is there if the decoder can tell.
 fn decode_with(
     source: &mut Source<'_>,
     scan: &Scan,
     size: Size,
     limits: &Limits,
     is_strict: bool,
-) -> (Result<Decoded>, Option<u32>) {
-    let mut missing = None;
-    let decoded = decode_rows(source, scan, size, limits, is_strict, &mut missing);
-    (decoded, missing)
+) -> (Result<Decoded>, Option<Rest>) {
+    let mut rest = None;
+    let decoded = decode_rows(source, scan, size, limits, is_strict, &mut rest);
+    (decoded, rest)
 }
 
 fn decode_rows(
@@ -176,7 +185,7 @@ fn decode_rows(
     size: Size,
     limits: &Limits,
     is_strict: bool,
-    missing: &mut Option<u32>,
+    rest: &mut Option<Rest>,
 ) -> Result<Decoded> {
     let stop = source.stop().clone();
     let mut decoder = decoder(source, is_strict);
@@ -205,12 +214,17 @@ fn decode_rows(
     let has_one_pass = decoder.buffers_all_coefficients() == Some(false);
     if let Err(error) = result {
         if plan.scale.is_none() && has_one_pass {
-            let rows = decoder.decoded_scanlines();
-            *missing = rows.map(|rows| height.saturating_sub(rows as u32));
+            *rest = decoder.decoded_scanlines().map(|rows| Rest {
+                rows: height.saturating_sub(rows as u32),
+                is_end: matches!(error, DecodeErrors::ExhaustedData),
+            });
         }
         return Err(decode_error(error));
     }
-    *missing = has_one_pass.then_some(0);
+    *rest = has_one_pass.then_some(Rest {
+        rows: 0,
+        is_end: true,
+    });
     let direction = Direction::from_chunk(decoder.exif().map(Vec::as_slice));
     drop(decoder);
     let (width, height) = (plan.width as u32, plan.height as u32);
@@ -420,8 +434,9 @@ struct Scan {
     /// Where the file has bytes in front of a marker that do not belong to anything. The decoder
     /// gets 0xff there, which a JPEG may have in front of each marker.
     filled: Vec<Range<u64>>,
-    /// Whether such bytes can be a segment whose marker is damaged.
-    may_lack_segment: bool,
+    /// Whether such bytes can be a segment whose marker is damaged, or the end of a table that got
+    /// too long.
+    has_lost_bytes: bool,
 }
 
 /// The size and the kind of the picture.
@@ -466,13 +481,15 @@ impl Scan {
         read_start(reader)?;
         let mut saw_scan = false;
         let mut in_scan = false;
+        let mut is_after_table = false;
         loop {
             let marker = if in_scan {
                 next_matching_byte(reader, |byte| byte == 0xff)?;
                 next_matching_byte(reader, |byte| byte != 0xff)?
             } else {
-                self.next_marker(reader)?
+                self.next_marker(reader, is_after_table)?
             };
+            is_after_table = matches!(marker, 0xc4 | 0xcc | 0xdb);
             let mut length = segment_length(reader, marker)?;
             match marker {
                 0x00 | 0xd0..=0xd7 if in_scan => {}
@@ -535,7 +552,11 @@ impl Scan {
     /// Finds the next marker outside of the pixels. Some programs write bytes in front of one that
     /// do not belong there. libjpeg goes over them, and also over markers that say nothing here:
     /// TEM, and those of a restart.
-    fn next_marker(&mut self, reader: &mut (impl BufRead + Seek)) -> Result<u8> {
+    fn next_marker(
+        &mut self,
+        reader: &mut (impl BufRead + Seek),
+        is_after_table: bool,
+    ) -> Result<u8> {
         let start = reader.stream_position().map_err(|_| cut())?;
         let mut has_only_zeros = true;
         let mut is_filling = true;
@@ -558,7 +579,8 @@ impl Scan {
                 ));
             }
             let end = reader.stream_position().map_err(|_| cut())? - 1;
-            self.may_lack_segment |= !has_only_zeros && end - start > SHORT + 1;
+            let can_belong = is_after_table || end - start > SHORT + 1;
+            self.has_lost_bytes |= can_belong && !has_only_zeros;
             self.filled.push(start..end);
         }
         Ok(marker)
