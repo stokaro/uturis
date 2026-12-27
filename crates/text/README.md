@@ -24,8 +24,9 @@ legacy charsets. A library call can run until its return between stop checks.
 The budget bounds input, not total process memory or the shared grammar cache.
 
 For EPUB call epub with a caller-provided Package. No archive is opened here.
-The package contract is provisional until #7. The caller must enforce the
+This is the PartReader trait from uturis-base. The package from uturis-office implements it.
+The caller must enforce the
 uncompressed size and reject paths outside the package. A malformed container
 can fail before any text is available. Books use an inert HTML tokenizer
-for HTML parts. Full HTML layout depends on #13. Unsupported chapter
+for HTML parts. Book previews extract text and images in reading order. Unsupported chapter
 markup remains available as inert text. No external images are loaded.
