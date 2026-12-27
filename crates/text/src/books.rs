@@ -4,11 +4,7 @@ use mailparse::MailHeaderMap;
 use roxmltree::Document;
 use std::collections::HashMap;
 
-/// Read an entry from this package only. The caller implements archive access.
-/// Return at most "most" uncompressed bytes and check stop while decompressing.
-pub trait Package {
-    fn entry(&mut self, name: &str, most: usize, stop: &Stop) -> Result<Vec<u8>>;
-}
+pub use uturis_base::PartReader as Package;
 
 fn local(base: &str, path: &str) -> Option<String> {
     if path.is_empty() || path.starts_with('/') || path.contains([':', '%', '\\', '\0']) {
