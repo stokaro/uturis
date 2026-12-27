@@ -894,3 +894,31 @@ fn a_strip_that_names_4_gigabytes_has_the_bytes_that_are_there() {
     let error = read(&file(5_000, 8_000, &entries, &[0x55; 40])).unwrap_err();
     assert!(matches!(error, Error::Damaged { .. }), "{error:?}");
 }
+
+#[test]
+fn a_tiny_fax_cannot_reserve_a_huge_tile_row() {
+    let mut limits = Limits::default();
+    limits.decoder_bytes = 2 << 20;
+    for compression in [2, 3, 4, 32771] {
+        let tags = [
+            (259, compression),
+            (262, 0),
+            (322, 1 << 31),
+            (323, 16),
+            (324, 8),
+            (325, 128),
+        ];
+        let bytes = file(16, 16, &tags, &[0; 128]);
+        let result = decode_with(&bytes, &Request::within(8), &limits);
+        assert!(
+            matches!(
+                result,
+                Err(Error::Limit {
+                    kind: LimitKind::DecoderBytes,
+                    ..
+                })
+            ),
+            "{result:?}"
+        );
+    }
+}
