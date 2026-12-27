@@ -922,7 +922,7 @@ fn missing_sample_format_means_unsigned_even_for_32_bit_rgb() {
                 "{result:?}"
             );
         }
-  }
+    }
 }
 
 #[test]
