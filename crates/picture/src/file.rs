@@ -209,6 +209,8 @@ impl<R: Read + Seek> PictureFile<R> {
         let page = self.page(frame)?;
         let mut source = self.source(stop)?;
         let info = match format {
+            #[cfg(feature = "heic")]
+            Format::Heic => crate::heic::info(&mut source, &limits),
             Format::Jpeg => jpeg::info(&mut source, frames, &limits),
             Format::Png => png::info(&mut source, frames, &limits),
             Format::Tiff => tiff::info(&mut source, page, frames, &limits),
@@ -275,6 +277,10 @@ impl<R: Read + Seek> PictureFile<R> {
             return whole::frame(&mut Source::new(file, stop), format, index, size, &limits);
         }
         let source = &mut source;
+        #[cfg(feature = "heic")]
+        if format == Format::Heic {
+            return crate::heic::decode(source, size, &limits);
+        }
         if let Some(index) = later {
             return whole::frame(source, format, index, size, &limits);
         }

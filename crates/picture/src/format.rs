@@ -18,7 +18,7 @@ pub enum Format {
     Gif,
     /// Radiance
     Hdr,
-    /// HEIC, and other HEIF files. It is known, and not read.
+    /// HEIC still pictures need the `heic` feature.
     Heic,
     Ico,
     Jpeg,
@@ -61,7 +61,7 @@ impl Format {
     /// [`PictureFile::open`]: crate::PictureFile::open
     #[must_use]
     pub fn is_supported(self) -> bool {
-        self.to_image().is_some()
+        self.to_image().is_some() || (cfg!(feature = "heic") && self == Self::Heic)
     }
 
     /// The format that files with this extension usually have, for a hint. It is `tga` and not
