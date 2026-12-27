@@ -73,6 +73,7 @@ fn is_missing(
         | Format::Heic
         | Format::Ico
         | Format::Pnm
+        | Format::Svg
         | Format::Tga => false,
     })
 }

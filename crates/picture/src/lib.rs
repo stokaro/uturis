@@ -34,8 +34,10 @@
 //! TIFF with Lab, JBIG, JPEG 2000 or WebP, with 32 bits in tiles for each color alone, with fewer
 //! pixels for the colors than for the brightness if each is stored alone, or with a fax of group 4
 //! that has more than 65,535 rows in one strip. It is also true for DDS with sides that are no
-//! multiple of 4. HEIC and AVIF are known formats, and not read. HEIC is planned. SVG is planned as
-//! a function of its own, because an SVG has no size in pixels and needs fonts.
+//! multiple of 4. HEIC and AVIF are known formats, and not read. HEIC is planned.
+//!
+//! An SVG has no size in pixels and needs fonts, so [`PictureFile`] does not read it, and
+//! [`Drawing`] does, see [Drawings](#drawings).
 //!
 //! # Cut and damaged files
 //!
@@ -49,6 +51,10 @@
 //! almost empty. It is 0 for a progressive JPEG, and for one that is too large to be decoded whole. A
 //! page that is exactly as gray itself, with 128 in each channel, cannot be told apart from an empty
 //! one if it is damaged.
+//!
+//! For TIFF, the count is a lower bound. Raw, LZW and PackBits strips have no checksum,
+//! so a wrong byte can change pixels without a warning. A cut progressive JPEG can look
+//! damaged if it ends inside a scan. In a test of 852 cuts, this happened 13 times.
 //!
 //! Some programs write bytes in front of a marker of a JPEG that do not belong there. As in libjpeg,
 //! they change nothing. There is a note if they are not all zeros and could belong to the picture:
@@ -164,14 +170,87 @@
 //! - CMYK becomes RGB with a simple formula, see [`Channels::Cmyk`] and [`JpegInfo`].
 //! - Palettes become RGB, and black and white becomes gray.
 //!
+//! # Drawings
+//!
+//! [`Drawing`] draws SVG files with [`resvg`](https://docs.rs/resvg). It needs the feature `svg`,
+//! which is off by default, because it makes a program about 4 MB larger. Without it, an SVG is
+//! still a known format, and [`Drawing::open`] gives [`Error::NotSupported`].
+//!
+//! The program gives the fonts, and the size of the result. A drawing uses no other file: no
+//! picture, style sheet or font at an address or in a folder, and no entity from another file.
+//!
+//! The library never sees the file of a stranger. The crate reads the file, and writes a new one
+//! with only what it knows. This is all of it:
+//!
+//! | | Known |
+//! | --- | --- |
+//! | Elements | `a`, `circle`, `clipPath`, `defs`, `ellipse`, `filter`, `g`, `image`, `line`, `linearGradient`, `marker`, `mask`, `path`, `pattern`, `polygon`, `polyline`, `radialGradient`, `rect`, `stop`, `svg`, `switch`, `symbol`, `text`, `textPath`, `tref`, `tspan`, `use` |
+//! | Steps of a filter | `feBlend`, `feColorMatrix`, `feComponentTransfer`, `feComposite`, `feConvolveMatrix`, `feDiffuseLighting`, `feDisplacementMap`, `feDistantLight`, `feDropShadow`, `feFlood`, `feFuncA`, `feFuncB`, `feFuncG`, `feFuncR`, `feGaussianBlur`, `feImage`, `feMerge`, `feMergeNode`, `feMorphology`, `feOffset`, `fePointLight`, `feSpecularLighting`, `feSpotLight`, `feTile`, `feTurbulence` |
+//! | Properties, as an attribute or in a style | `alignment-baseline`, `background-color`, `baseline-shift`, `clip-path`, `clip-rule`, `color`, `color-interpolation`, `color-interpolation-filters`, `direction`, `display`, `dominant-baseline`, `fill`, `fill-opacity`, `fill-rule`, `filter`, `flood-color`, `flood-opacity`, `font-family`, `font-kerning`, `font-optical-sizing`, `font-size`, `font-stretch`, `font-style`, `font-variant`, `font-variation-settings`, `font-weight`, `image-rendering`, `isolation`, `kerning`, `letter-spacing`, `lighting-color`, `marker-end`, `marker-mid`, `marker-start`, `mask`, `mask-type`, `mix-blend-mode`, `opacity`, `overflow`, `paint-order`, `shape-rendering`, `stop-color`, `stop-opacity`, `stroke`, `stroke-dasharray`, `stroke-dashoffset`, `stroke-linecap`, `stroke-linejoin`, `stroke-miterlimit`, `stroke-opacity`, `stroke-width`, `text-anchor`, `text-decoration`, `text-rendering`, `transform`, `transform-origin`, `visibility`, `white-space`, `word-spacing`, `writing-mode` |
+//! | In a style only | `cx`, `cy`, `d`, `height`, `r`, `rx`, `ry`, `width`, `x`, `y`, with numbers and lengths, and the short forms `font` and `marker` |
+//! | Colors | names, `#` with 3, 4, 6 and 8 signs, `currentColor`, and `rgb()`, `rgba()`, `hsl()`, `hsla()` in their old and new forms |
+//! | Values | `var()` with names such as `--color`, `light-dark()` with its first value, `inherit`, `initial`, `unset`, `!important` |
+//! | Selectors | `*`, names, classes, `#id`, `[a]` with all comparisons, `:not()`, `:is()`, `:where()`, `:nth-child()` and its relatives, `:root`, and the four ways to join them |
+//! | Rules | `@layer`, and `@media` for a screen in light colors |
+//! | References | `#name` inside of the file, and `data:` for pictures |
+//!
+//! A value that the crate does not understand does not replace the one before it, as in CSS. The
+//! result has a note for what is not there:
+//!
+//! | Note | What the file has |
+//! | --- | --- |
+//! | [`NotShown::Parts`] | another element of SVG, such as text of old versions of Inkscape (`flowRoot`) or a mesh; another value of a property above; another selector or `@media`; `backdrop-filter`, `clip`, `mask-border`, `mask-composite`, `mask-image`, `offset-path`, `rotate`, `scale`, `text-shadow`, `text-transform`, `transform-box`, `translate`, `vector-effect`, `-webkit-mask`, `-webkit-mask-image`, `-webkit-text-stroke`, if they do something; a font inside of the file; something that contains itself |
+//! | [`NotShown::Outside`] | a picture, a drawing, a style sheet or a font at an address or in another file |
+//! | [`NotShown::Images`] | a picture inside of the file that this crate cannot read. An SVG inside of an SVG is one of them. The others are decoded with the limits and the notes of [`PictureFile`] |
+//! | [`NotShown::Characters`] | characters that no font of the program has, each with its number |
+//! | [`NotShown::Script`] | a script. Nothing runs |
+//! | [`NotShown::Movement`] | an animation, or `@keyframes`. The result is what the file shows without it |
+//! | [`NotShown::Html`] | HTML inside of a drawing. Its words are in [`Drawing::text`] |
+//!
+//! Other properties and attributes have no note. Most of them change nothing that a picture shows
+//! (`cursor`, `aria-label`), or no browser knows them. One that does belongs into the first row.
+//! The same is true for the elements `title`, `desc`, `metadata`, `view`, `cursor`,
+//! `color-profile`, `font-face`, `font-face-src`, `handler` and `hkern`, and for all elements of
+//! other formats, such as the notes of a drawing program. A reference to a name that is not in the
+//! file has no note either.
+//!
+//! Files in UTF-8, UTF-16, Latin-1 and the table 1252 of Windows are read, and also files that do
+//! not name the namespace of SVG. A file that is packed with gzip (`.svgz`) has to be unpacked
+//! first.
+//!
+//! **A small file can want more than any computer has,** for example with copies of copies or with
+//! filters over the whole picture. The library cannot be stopped, and it does not say what it
+//! needs. So the crate counts the work for each of its loops before it begins. An estimate of more
+//! than a second is [`Error::Limit`] with [`LimitKind::WorkTime`], and more memory than
+//! [`Limits::decoder_bytes`] for the layers is one too. The estimate is for a usual computer of
+//! today. The longest of 354 files that were made to need long took 2.4 seconds on a busy one. [How
+//! an SVG is drawn](https://github.com/stokaro/uturis/blob/main/docs/svg.md) has a table with each
+//! loop and what limits it.
+//!
+//! A file with numbers above a billion, with places of more than a million pixels, or with more
+//! than 200 levels of elements or copies, is not supported. This depth fits into a stack of 2 MB.
+//!
+//! The library ends the program at some rare drawings. The checks find those that we know, and a
+//! `catch_unwind` around the library makes an error of the others. The program still writes the
+//! message of its panic hook then. With `panic = "abort"`, such a file would end the program.
+//!
 //! [`Error::Damaged`]: uturis_base::Error::Damaged
 //! [`Error::EndMissing`]: uturis_base::Error::EndMissing
 //! [`Error::NotSupported`]: uturis_base::Error::NotSupported
 //! [`Gap::EndMissing`]: uturis_base::Gap::EndMissing
+//! [`Error::Limit`]: uturis_base::Error::Limit
+//! [`LimitKind::WorkTime`]: uturis_base::LimitKind::WorkTime
 //! [`Limits`]: uturis_base::Limits
 //! [`Limits::pixels`]: uturis_base::Limits::pixels
 //! [`Limits::decoder_bytes`]: uturis_base::Limits::decoder_bytes
+//! [`NotShown::Characters`]: uturis_base::NotShown::Characters
 //! [`NotShown::Depth`]: uturis_base::NotShown::Depth
+//! [`NotShown::Html`]: uturis_base::NotShown::Html
+//! [`NotShown::Images`]: uturis_base::NotShown::Images
+//! [`NotShown::Movement`]: uturis_base::NotShown::Movement
+//! [`NotShown::Outside`]: uturis_base::NotShown::Outside
+//! [`NotShown::Parts`]: uturis_base::NotShown::Parts
+//! [`NotShown::Script`]: uturis_base::NotShown::Script
 //! [`Stop`]: uturis_base::Stop
 
 mod end;
@@ -186,10 +265,12 @@ mod png;
 mod reduce;
 #[cfg(test)]
 mod samples;
+mod svg;
 mod tiff;
 mod whole;
 
 pub use file::{PictureFile, Request, Size};
 pub use format::Format;
 pub use info::{Channels, Direction, Info, JpegInfo, Profile, Resolution};
+pub use svg::{DrawRequest, Drawing, Fonts, UsualFont, WantedFonts};
 pub use uturis_base::{Picture, Pixels};

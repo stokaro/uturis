@@ -10,6 +10,9 @@ use tiff::tags::Tag;
 use uturis_base::{Limits, Result, Stop};
 use uturis_picture::{Format, Info, Picture, PictureFile, Request};
 
+#[cfg(feature = "svg")]
+pub mod svg;
+
 pub const SMALL: (u32, u32) = (61, 43);
 
 /// A gradient with a hard edge, so that a mirrored or turned picture shows.

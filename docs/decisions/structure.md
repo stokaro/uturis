@@ -4,7 +4,7 @@ Issue: [#1](https://github.com/stokaro/uturis/issues/1). Date: 2026-12-26.
 
 The owner decided on this day: the code for viewing gets a repository of its own, it is public and under the MIT License, and it only shows files. Everything else on this page comes from a comparison of the code in [ArcForge](https://github.com/stokaro/arcforge) and [Depaper](https://github.com/stokaro/depaper). Another choice needs a changed record.
 
-`uturis-base`, `uturis-picture` and `uturis-pdf` exist. The second one has the code of ArcForge and the kinds of TIFF of Depaper, and the third one the renderer of ArcForge. HEIC ([#5](https://github.com/stokaro/uturis/issues/5)) and SVG ([#6](https://github.com/stokaro/uturis/issues/6)) are planned for it. The other crates are planned.
+`uturis-base`, `uturis-picture` and `uturis-pdf` exist. The second one has the code of ArcForge and the kinds of TIFF of Depaper, and the third one the renderer of ArcForge. It also draws SVG files, with the feature `svg`. HEIC ([#5](https://github.com/stokaro/uturis/issues/5)) is planned for it. The other crates are planned.
 
 ## The crates
 
@@ -25,7 +25,7 @@ The four large ones are enough for a viewer: each file becomes a picture, a PDF 
 - A crate gets bytes, a path, or something that can be read at any place (`Read + Seek`). It does not know archives.
 - The caller gives the limits for pixels, memory and time, and can stop the work at any moment. The section [Limits](#limits) has the defaults.
 - Nothing is left out silently. What could not be shown is a value of a type and not only a text, because each program has its own languages.
-- No connection to the network, and no program is started.
+- No network. Only uturis-child may start a copy of the current application.
 - `unsafe_code = "forbid"` in all crates of the workspace. The changed copies in `vendor/` keep the rules of their projects.
 
 ## How the crates work with the programs
@@ -36,9 +36,11 @@ The four large ones are enough for a viewer: each file becomes a picture, a PDF 
 
 **The pages of PDF files begin with hayro.** It draws only the contents of a page: no notes, no form fields, and no text that a program could select. Depaper keeps PDFium until both are compared with the same files ([#9](https://github.com/stokaro/uturis/issues/9)).
 
-**Stop.** The caller has a small value with a flag that threads share, and a time limit. Work on a PDF ends by unwinding, so a program with `panic = "abort"` cannot use `uturis-pdf`.
+**Stop.** The caller has a small value with a flag that threads share, and a time limit. Work on a PDF ends by unwinding, so a program with `panic = "abort"` cannot use `uturis-pdf`. The library for SVG cannot be stopped at all, so `uturis-picture` estimates its time and memory first and refuses a drawing that needs too much.
 
-**No child process in the first version.** ArcForge runs this code in a thread, with the limits inside of it. Depaper has a child process of its own around it.
+**SVG is drawn with resvg,** version 0.51.0. It is under MIT or Apache-2.0, needs no changes here, and no browser. It has no HTML, no scripts, no movement and no fonts inside of a file. The result says so where a file has them. Its option to read pictures from a path is replaced, so that a drawing opens no other file. Pictures inside of a drawing go through the decoders and the limits of this crate. The library never sees the file of a stranger: the crate writes a new, plain one with what it knows. [How an SVG is drawn](../svg.md) has the reasons and the limits.
+
+**Before #10.** ArcForge runs this code in a thread, with the limits inside of it. Depaper has a child process of its own around it.
 
 **What a crate does not know.** ArcForge has a check in its PDF preview for the edition that is built. This check stays there. The crate only says that a file needs a password, as a value.
 
@@ -65,7 +67,6 @@ Some limits inside of the changed `hayro-syntax` stay constants, because its par
 
 ## Still open
 
-- Does a child process with limits become a crate here later ([#10](https://github.com/stokaro/uturis/issues/10))?
 - Can a caller ask for sRGB later ([#3](https://github.com/stokaro/uturis/issues/3))? Today `uturis-picture` gives the colors as they are in the file and names their profile, and both programs work with that.
 
 ## Rules for code that moves
@@ -83,3 +84,26 @@ Some limits inside of the changed `hayro-syntax` stay constants, because its par
 3. Until then the old copy stays. Nobody changes it without a comment in the issue here.
 
 The order: the workspace ([#2](https://github.com/stokaro/uturis/issues/2)), `uturis-base` ([#15](https://github.com/stokaro/uturis/issues/15)), pictures, the pages of PDF files, formatted texts, office files. Office comes last, because open work in Depaper still changes this code: [#374](https://github.com/stokaro/depaper/issues/374), [#386](https://github.com/stokaro/depaper/issues/386) and [#404](https://github.com/stokaro/depaper/pull/404).
+
+## Optional worker (#10), approved by the owner
+
+A reader can check sizes and stop between calls. It cannot stop an allocation inside a codec.
+An application that wants to contain such a failure can opt into uturis-child. The
+exception to the process rule covers only a copy of the running executable, including its
+rights check. The application must dispatch the worker before starting threads, choose its
+task and limits, and handle a failed reply. No document supplies a command or arguments.
+
+The parent sends length-prefixed bytes over pipes. One worker can answer several questions.
+Use a fresh worker for each document so the next document cannot see earlier state. Drop it
+when done. The parent ends the group after a timeout. Replies are limited to 128 MiB.
+See crates/child/tests/exchange.rs. Applications define their own messages and must validate
+the replies. The worker clears inherited variables and sets two fixed runtime variables.
+
+Linux limits data memory, address space, CPU time and file size. Network and file restrictions
+depend on seccomp and Landlock. Check rights_left before sending data if these are required.
+The worker does not provide complete isolation. On macOS memory and access controls are
+missing. Windows uses a job object to limit memory and end descendants. It uses the shorter of the CPU and wall budgets as a wall timeout. It has no file or network restrictions.
+
+The cost is an extra process, copies of the input and result, and platform-specific code.
+Alternatives are to keep the worker in Depaper, or share only the protocol and leave process
+management to each application. Each application decides when to adopt it.
