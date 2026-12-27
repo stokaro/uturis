@@ -1,0 +1,53 @@
+[package]
+name = "uturis-deckcraft-text"
+version = "0.20.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "DeckCraft text layout: runs to shaped glyph lines with bullets, indents, spacing, alignment, anchoring, autofit and caret hit testing"
+publish = false
+
+[dependencies.craft]
+git = "https://github.com/storytold/craft-libs"
+rev = "c7f3ca30aba60683533097983e3a3a18eace6348"
+version = "0.1.0"
+features = [ "text",]
+
+[dependencies.deckcraft-model]
+git = "https://github.com/storytold/deckcraft"
+rev = "d188f9f875820488b7f6bf67b1f32e23b11fd184"
+
+[dependencies.deckcraft-geom]
+git = "https://github.com/storytold/deckcraft"
+rev = "d188f9f875820488b7f6bf67b1f32e23b11fd184"
+
+[dependencies.deckcraft-color]
+git = "https://github.com/storytold/deckcraft"
+rev = "d188f9f875820488b7f6bf67b1f32e23b11fd184"
+
+[dependencies.deckcraft-fonts]
+path = "../../vendor/deckcraft-fonts"
+package = "uturis-deckcraft-fonts"
+
+[dependencies.image]
+version = "0.25"
+default-features = false
+features = [ "png", "jpeg", "webp", "gif", "tiff", "bmp",]
+
+[dependencies.unicode-linebreak]
+version = "0.1"
+
+[dependencies.unicode-segmentation]
+version = "1"
+
+[dependencies.unicode-bidi]
+version = "0.3"
+
+[dependencies.chrono]
+version = "0.4"
+default-features = false
+features = [ "std",]
+
+[target."cfg(not(target_arch = \"wasm32\"))".dependencies.chrono]
+version = "0.4"
+default-features = false
+features = [ "std", "clock",]

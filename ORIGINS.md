@@ -17,3 +17,17 @@ This list has all code in the repository that comes from another project, with t
 | `vendor/hayro`, `vendor/hayro-interpret` | [hayro](https://github.com/LaurenzV/hayro), the crates `hayro` 0.10.0 and `hayro-interpret` 0.10.0 | `3edadef18b22fa36c9e836306beac99282fa1ff7` | MIT or Apache-2.0, Copyright (c) The Hayro Authors; the CGATS profile has its own license beside it | Other names in `Cargo.toml`, and no examples |
 | `xtask/src/copies.rs` and `.github/workflows/copies.yml` | [ArcForge](https://github.com/stokaro/arcforge), `xtask/src/forks.rs` and `crates_io.rs`, and `.github/workflows/forks.yml` | `7fb24217dfa292458775cd6bf0a37bb78b13c637` | MIT, Copyright (c) 2026 Stokaro | Written again after them, only for copies in `vendor/`; cargo reads their manifests |
 | `crates/pdf/tests/files/fonts` | Open Sans 1.10, from the Debian package [fonts-open-sans](https://sources.debian.org/src/fonts-open-sans/1.11-2/), by way of [ArcForge](https://github.com/stokaro/arcforge) | version 1.11-2 | Apache-2.0, Copyright (c) 2010-2011, Google Corporation, see `OpenSans-NOTICE.txt` | None. Only the tests use them |
+
+## Office documents
+
+| Local files | Project and paths | Commit | License | Changes |
+| --- | --- | --- | --- | --- |
+| crates/office, odf-pages, odf-sheets, old-sheets, sheet-pdf, slide-pdf, pdf-pictures, last-font | stokaro/depaper, same crates | 020355f2c62be8fab8542db975f6794226a52b74 | MIT, Copyright (c) 2026 Stokaro | Local dependencies, shorter compression queue, typed losses without application messages, borrowed inputs, caller packages and preview limits |
+| crates/test-documents | stokaro/depaper, test-documents office, rich_text, old_sheet and rich-text/textedit.rtf | 020355f2c62be8fab8542db975f6794226a52b74 | MIT, Copyright (c) 2026 Stokaro | Only invented examples for the readers. The tests pack parts in memory. |
+| crates/last-font/fonts | stokaro/depaper, crates/processing/fonts | 020355f2c62be8fab8542db975f6794226a52b74 | OFL-1.1, Google and Red Hat, see LICENSE beside Liberation Serif | None |
+| vendor/craft-pdf | storytold/craft-libs, crates/pdf | c09cc994ba803972cbf7ae7f0c911035a6f43ce4 | MIT OR Apache-2.0 | Local Krilla |
+| vendor/krilla | storytold/craft-libs, vendor/krilla from krilla 0.8.2 at 3ffdf0588cf98050aad6edba51ca70162e1fb5b5 | c09cc994ba803972cbf7ae7f0c911035a6f43ce4 | MIT OR Apache-2.0 and CC0 for ICC | Renamed package, see README.craft.md |
+| vendor/gridcraft-engine | storytold/gridcraft, crates/engine | 75bd528a468fd42a1ad2855fd82a1d691c35bcec | MIT OR Apache-2.0 | Local sheet-pdf |
+| vendor/deckcraft-fonts, deckcraft-text, deckcraft-render | storytold/deckcraft, crates/fonts, text and render | d188f9f875820488b7f6bf67b1f32e23b11fd184 | MIT OR Apache-2.0 | Local last-font and the crates that must share its font database |
+| vendor/wordcraft-pdf | storytold/wordcraft, crates/pdf | 500d00048df5347924bb2d1c4c3221568e957bfc | MIT OR Apache-2.0 | Local craft-pdf |
+| crates/office/LICENSE-IJG | jpeg-encoder 0.7.1 | crates.io release | IJG | License notice only |

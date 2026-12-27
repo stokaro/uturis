@@ -1,0 +1,104 @@
+[package]
+name = "uturis-gridcraft-engine"
+version = "0.20.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "GridCraft engine: sessions, commands, history, clipboard, fill, sort, filter"
+publish = false
+
+[dependencies.gridcraft-core]
+git = "https://github.com/storytold/gridcraft"
+rev = "75bd528a468fd42a1ad2855fd82a1d691c35bcec"
+
+[dependencies.gridcraft-numfmt]
+git = "https://github.com/storytold/gridcraft"
+rev = "75bd528a468fd42a1ad2855fd82a1d691c35bcec"
+
+[dependencies.gridcraft-formula]
+git = "https://github.com/storytold/gridcraft"
+rev = "75bd528a468fd42a1ad2855fd82a1d691c35bcec"
+
+[dependencies.gridcraft-functions]
+git = "https://github.com/storytold/gridcraft"
+rev = "75bd528a468fd42a1ad2855fd82a1d691c35bcec"
+
+[dependencies.gridcraft-model]
+git = "https://github.com/storytold/gridcraft"
+rev = "75bd528a468fd42a1ad2855fd82a1d691c35bcec"
+
+[dependencies.gridcraft-calc]
+git = "https://github.com/storytold/gridcraft"
+rev = "75bd528a468fd42a1ad2855fd82a1d691c35bcec"
+
+[dependencies.serde]
+version = "1"
+features = [ "derive", "rc",]
+
+[dependencies.serde_json]
+version = "1"
+features = [ "float_roundtrip",]
+
+[dependencies.web-time]
+version = "1.1.0"
+
+[dependencies.thiserror]
+version = "2"
+
+[dependencies.log]
+version = "0.4"
+
+[dependencies.gridcraft-xlsx]
+git = "https://github.com/storytold/gridcraft"
+rev = "75bd528a468fd42a1ad2855fd82a1d691c35bcec"
+
+[dependencies.craft-csv]
+git = "https://github.com/storytold/craft-libs"
+rev = "d525cf04982a102cd219b437c96f4823b831d436"
+version = "0.1.0"
+
+[dependencies.craft-html]
+git = "https://github.com/storytold/craft-libs"
+rev = "d525cf04982a102cd219b437c96f4823b831d436"
+version = "0.1.0"
+
+[dependencies.encoding_rs]
+version = "0.8"
+
+[dependencies.craft-pages]
+git = "https://github.com/storytold/craft-libs"
+rev = "d525cf04982a102cd219b437c96f4823b831d436"
+version = "0.1.0"
+
+[dependencies.craft-gridcraft-format]
+git = "https://github.com/storytold/craft-libs"
+rev = "d525cf04982a102cd219b437c96f4823b831d436"
+version = "0.1.0"
+
+[dependencies.gridcraft-chart]
+git = "https://github.com/storytold/gridcraft"
+rev = "75bd528a468fd42a1ad2855fd82a1d691c35bcec"
+
+[dependencies.gridcraft-pdf]
+path = "../../crates/sheet-pdf"
+package = "uturis-sheet-pdf"
+
+[dependencies.gridcraft-math]
+git = "https://github.com/storytold/gridcraft"
+rev = "75bd528a468fd42a1ad2855fd82a1d691c35bcec"
+
+[dependencies.image]
+version = "0.25"
+default-features = false
+features = [ "png", "jpeg",]
+
+[dependencies.unicode-segmentation]
+version = "=1.13.3"
+
+[dependencies.url]
+version = "2.5"
+
+[target."cfg(not(target_arch = \"wasm32\"))".dependencies.cap-std]
+version = "4.0.3"
+
+[target."cfg(not(target_arch = \"wasm32\"))".dependencies.getrandom]
+version = "0.4"

@@ -30,7 +30,21 @@ struct Copy {
 pub fn run(root: &Path) -> Result<()> {
     let mut pairs = Vec::new();
     for copy in copies(root)? {
-        let index = download(&index_address(&copy.name))?;
+        let Some(index) = download(&index_address(&copy.name))? else {
+            // These pins come from Depaper. Start comparing as soon as the
+            // registry has a release. Other missing packages are errors.
+            if matches!(
+                copy.name.as_str(),
+                "craft-pdf" | "gridcraft-engine" | "wordcraft-pdf"
+            ) {
+                println!(
+                    "{} {} has no registry release. See docs/office.md.",
+                    copy.name, copy.version
+                );
+                continue;
+            }
+            return Err(format!("crates.io has no entry for {}", copy.name).into());
+        };
         let newest = newest_release(&index)
             .ok_or_else(|| format!("crates.io has no release of {}", copy.name))?;
         pairs.push((copy, newest));
@@ -123,16 +137,27 @@ fn index_address(name: &str) -> String {
     format!("https://index.crates.io/{folder}/{name}")
 }
 
-fn download(address: &str) -> Result<String> {
+fn download(address: &str) -> Result<Option<String>> {
     let output = Command::new("curl")
-        .args(["--silent", "--show-error", "--fail", "--location"])
+        .args([
+            "--silent",
+            "--show-error",
+            "--location",
+            "--write-out",
+            "\n%{http_code}",
+        ])
         .args(["--retry", "3", "--max-time", "60", address])
         .stderr(Stdio::inherit())
         .output()?;
     if !output.status.success() {
         return Err(format!("{address} cannot be read").into());
     }
-    Ok(String::from_utf8(output.stdout)?)
+    let body = String::from_utf8(output.stdout)?;
+    match body.rsplit_once('\n') {
+        Some((index, "200")) => Ok(Some(index.to_owned())),
+        Some((_, "404")) => Ok(None),
+        _ => Err(format!("{address} cannot be read").into()),
+    }
 }
 
 /// The highest version in the list of a crate, without those that were taken back and those before a

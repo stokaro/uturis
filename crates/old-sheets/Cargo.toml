@@ -1,0 +1,32 @@
+[package]
+name = "uturis-old-sheets"
+description = "Reads what stands around the cells of an Excel 97 to 2003 file"
+publish = false
+
+[lints]
+workspace = true
+
+[package.version]
+workspace = true
+
+[package.edition]
+workspace = true
+
+[package.rust-version]
+workspace = true
+
+[package.license]
+workspace = true
+
+[package.repository]
+workspace = true
+
+[dependencies.craft-cfb]
+git = "https://github.com/storytold/craft-libs"
+rev = "c09cc994ba803972cbf7ae7f0c911035a6f43ce4"
+
+[dependencies.thiserror]
+version = "2.0.21"
+
+[dev-dependencies.uturis-test-documents]
+path = "../test-documents"

@@ -19,6 +19,10 @@ endstream endobj
 
 fn main() {
     let (limits, stop) = (Limits::default(), Stop::new());
+    let letter = uturis_office::Input::new(br"{\rtf1 Hello}", &limits, &stop).unwrap();
+    let output = uturis_office::convert(letter, uturis_office::Kind::Rtf).unwrap();
+    assert!(output.text.contains("Hello"));
+    assert!(output.pdfs[0].starts_with(b"%PDF-"));
     // This looks at the fonts of the computer too.
     let fonts = Fonts::installed();
     let pdf = Arc::new(PDF.as_bytes().to_vec());
@@ -26,7 +30,10 @@ fn main() {
     let page = file.draw(&Request::within(0, 600), &stop).unwrap();
     assert_eq!((page.width, page.height), (400, 600));
     assert_eq!(page.pixels.as_bytes()[..3], [255, 0, 0]);
-    assert!(page.pixels.as_bytes().contains(&0), "there is no black text");
+    assert!(
+        page.pixels.as_bytes().contains(&0),
+        "there is no black text"
+    );
     assert_eq!(page.not_shown, Vec::<NotShown>::new());
     println!("drew a page");
 }

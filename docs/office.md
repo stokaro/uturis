@@ -1,0 +1,42 @@
+# Office and mail
+
+Use `Input::new` with a slice or the result of `read_file`. Attach the
+directory of the same document with `with_parts` for Office Open XML and
+OpenDocument. The application supplies the package engine and enforces the
+budget while decompressing each part. ArtCraft also reads the original bytes
+for the formats it supports. Neither path needs ArcForge in this workspace.
+
+Call `recognize` and `properties` for the type and the properties, including
+dates. Use `convert` for the PDF files, text and typed losses. Use `convert_mail`
+with a time zone for mail. A mail has its own date. No file is written.
+
+Use `first_pages` for a preview. The engines still parse and lay out the document.
+The limit applies before drawing. The text may include later pages. Check
+`Missing::LastPagesOnlyInText`. The caller must enforce hard memory and time
+limits in its worker. A stop is checked between library calls. An individual
+layout or export cannot be interrupted.
+
+## Updating the copies
+
+See [ORIGINS.md](../ORIGINS.md) for all revisions. Use the same revisions
+as the Depaper comparison build. For each changed upstream package, copy
+its src, license files, notices and any build script from the listed directory.
+Resolve workspace fields, pin sibling dependencies to their Git revision,
+remove example and development targets, prefix the package with uturis-
+and set publish to false. Keep the original crate names as dependency aliases.
+
+* GridCraft engine uses our sheet-pdf so the caller need not patch gridcraft-pdf.
+* DeckCraft fonts takes the font from last-font. Its text and render crates
+  must share that database type. Keep the font build script.
+* WordCraft PDF uses the local Craft PDF. Both must use the same Krilla fork.
+  Copy its ICC profiles, SOURCE.json and README.craft.md from craft-libs and
+  the license files from licenses/pdf-writer. Use the pdf-writer revision in
+  the manifest. The patch ledger describes the upstream fork before renaming.
+
+Compare the generated files with Depaper using the same installed fonts.
+Run the upstream tests, cargo xtask copies and cargo xtask check. Update
+ORIGINS.md and any changed instructions here. Some Git packages have
+no registry release and must be checked against the application pins.
+
+For jpeg-encoder, this software is based in part on the work of the Independent JPEG Group.
+See the [license](../crates/office/LICENSE-IJG).

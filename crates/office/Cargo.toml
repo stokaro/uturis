@@ -1,15 +1,165 @@
 [package]
 name = "uturis-office"
-description = "Read-only office documents and mail"
-version.workspace = true
-edition.workspace = true
-rust-version.workspace = true
-license.workspace = true
-repository.workspace = true
-publish.workspace = true
+description = "Reads office files and mails, and draws them as PDF files"
+publish = false
 
 [lints]
 workspace = true
 
-[dependencies]
-uturis-base = { path = "../base" }
+[package.version]
+workspace = true
+
+[package.edition]
+workspace = true
+
+[package.rust-version]
+workspace = true
+
+[package.license]
+workspace = true
+
+[package.repository]
+workspace = true
+
+[dependencies.base64]
+version = "0.22.1"
+
+[dependencies.craft-cfb]
+git = "https://github.com/storytold/craft-libs"
+rev = "c09cc994ba803972cbf7ae7f0c911035a6f43ce4"
+
+[dependencies.craft-html]
+git = "https://github.com/storytold/craft-libs"
+rev = "c09cc994ba803972cbf7ae7f0c911035a6f43ce4"
+
+[dependencies.craft-metafile]
+git = "https://github.com/storytold/craft-libs"
+rev = "c09cc994ba803972cbf7ae7f0c911035a6f43ce4"
+
+[dependencies.craft-rtf]
+git = "https://github.com/storytold/craft-libs"
+rev = "c09cc994ba803972cbf7ae7f0c911035a6f43ce4"
+
+[dependencies.craft-xlsx]
+git = "https://github.com/storytold/craft-libs"
+rev = "d525cf04982a102cd219b437c96f4823b831d436"
+
+[dependencies.deckcraft-fonts]
+path = "../../vendor/deckcraft-fonts"
+package = "uturis-deckcraft-fonts"
+
+[dependencies.deckcraft-model]
+git = "https://github.com/storytold/deckcraft"
+rev = "d188f9f875820488b7f6bf67b1f32e23b11fd184"
+
+[dependencies.deckcraft-ppt]
+git = "https://github.com/storytold/deckcraft"
+rev = "d188f9f875820488b7f6bf67b1f32e23b11fd184"
+
+[dependencies.deckcraft-pptx]
+git = "https://github.com/storytold/deckcraft"
+rev = "d188f9f875820488b7f6bf67b1f32e23b11fd184"
+
+[dependencies.encoding_rs]
+version = "0.8.44"
+
+[dependencies.gridcraft-core]
+git = "https://github.com/storytold/gridcraft"
+rev = "75bd528a468fd42a1ad2855fd82a1d691c35bcec"
+
+[dependencies.gridcraft-engine]
+path = "../../vendor/gridcraft-engine"
+package = "uturis-gridcraft-engine"
+
+[dependencies.gridcraft-model]
+git = "https://github.com/storytold/gridcraft"
+rev = "75bd528a468fd42a1ad2855fd82a1d691c35bcec"
+
+[dependencies.gridcraft-pdf]
+path = "../../crates/sheet-pdf"
+package = "uturis-sheet-pdf"
+
+[dependencies.gridcraft-xlsx]
+git = "https://github.com/storytold/gridcraft"
+rev = "75bd528a468fd42a1ad2855fd82a1d691c35bcec"
+
+[dependencies.image]
+version = "0.25.10"
+default-features = false
+features = [ "bmp", "jpeg", "png",]
+
+[dependencies.jiff]
+version = "1.0.3"
+default-features = false
+features = [ "std",]
+
+[dependencies.mail-parser]
+version = "1.0.6"
+features = [ "full_encoding",]
+
+[dependencies.quick-xml]
+version = "0.42.0"
+
+[dependencies.serde]
+version = "1.0.228"
+features = [ "derive",]
+
+[dependencies.thiserror]
+version = "2.0.21"
+
+[dependencies.wordcraft-doc]
+git = "https://github.com/storytold/wordcraft"
+rev = "500d00048df5347924bb2d1c4c3221568e957bfc"
+
+[dependencies.wordcraft-docbin]
+git = "https://github.com/storytold/wordcraft"
+rev = "500d00048df5347924bb2d1c4c3221568e957bfc"
+
+[dependencies.wordcraft-docx]
+git = "https://github.com/storytold/wordcraft"
+rev = "500d00048df5347924bb2d1c4c3221568e957bfc"
+
+[dependencies.wordcraft-fonts]
+git = "https://github.com/storytold/wordcraft"
+rev = "500d00048df5347924bb2d1c4c3221568e957bfc"
+
+[dependencies.wordcraft-formats]
+git = "https://github.com/storytold/wordcraft"
+rev = "500d00048df5347924bb2d1c4c3221568e957bfc"
+
+[dependencies.wordcraft-layout]
+git = "https://github.com/storytold/wordcraft"
+rev = "500d00048df5347924bb2d1c4c3221568e957bfc"
+
+[dependencies.wordcraft-pdf]
+path = "../../vendor/wordcraft-pdf"
+package = "uturis-wordcraft-pdf"
+
+[dependencies.uturis-base]
+path = "../base"
+
+[dependencies.uturis-old-sheets]
+path = "../old-sheets"
+
+[dependencies.uturis-pdf-pictures]
+path = "../pdf-pictures"
+
+[dependencies.uturis-slide-pdf]
+path = "../slide-pdf"
+
+[dependencies.uturis-odf-pages]
+path = "../odf-pages"
+
+[dependencies.uturis-odf-sheets]
+path = "../odf-sheets"
+
+[dev-dependencies.craft-doc-binary]
+git = "https://github.com/storytold/craft-libs"
+rev = "c09cc994ba803972cbf7ae7f0c911035a6f43ce4"
+
+[dev-dependencies.craft-docx]
+git = "https://github.com/storytold/craft-libs"
+rev = "c09cc994ba803972cbf7ae7f0c911035a6f43ce4"
+
+[dev-dependencies.uturis-test-documents]
+path = "../test-documents"

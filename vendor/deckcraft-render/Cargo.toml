@@ -1,0 +1,62 @@
+[package]
+name = "uturis-deckcraft-render"
+version = "0.20.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "DeckCraft renderer: slides, layouts and masters to pixels (vello_cpu): fills, outlines, effects, pictures, text, tables, charts"
+publish = false
+
+[dependencies.deckcraft-geom]
+git = "https://github.com/storytold/deckcraft"
+rev = "d188f9f875820488b7f6bf67b1f32e23b11fd184"
+
+[dependencies.deckcraft-color]
+git = "https://github.com/storytold/deckcraft"
+rev = "d188f9f875820488b7f6bf67b1f32e23b11fd184"
+
+[dependencies.craft-metafile]
+git = "https://github.com/storytold/craft-libs"
+rev = "c7f3ca30aba60683533097983e3a3a18eace6348"
+version = "=0.1.0"
+
+[dependencies.deckcraft-model]
+git = "https://github.com/storytold/deckcraft"
+rev = "d188f9f875820488b7f6bf67b1f32e23b11fd184"
+
+[dependencies.deckcraft-anim]
+git = "https://github.com/storytold/deckcraft"
+rev = "d188f9f875820488b7f6bf67b1f32e23b11fd184"
+
+[dependencies.deckcraft-fonts]
+path = "../../vendor/deckcraft-fonts"
+package = "uturis-deckcraft-fonts"
+
+[dependencies.deckcraft-text]
+path = "../../vendor/deckcraft-text"
+package = "uturis-deckcraft-text"
+
+[dependencies.vello_cpu]
+version = "0.2"
+
+[dependencies.vello_common]
+version = "0.2"
+default-features = false
+
+[dependencies.image]
+version = "0.25"
+default-features = false
+features = [ "png", "jpeg", "webp", "gif", "tiff", "bmp",]
+
+[dependencies.log]
+version = "0.4"
+
+[dependencies.kurbo]
+version = "0.13"
+features = [ "serde",]
+
+[dependencies.skrifa]
+version = "0.47"
+
+[target."cfg(not(target_arch = \"wasm32\"))".dependencies.vello_cpu]
+version = "0.2"
+features = [ "multithreading",]

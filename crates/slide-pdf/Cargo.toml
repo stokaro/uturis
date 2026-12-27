@@ -1,0 +1,65 @@
+[package]
+name = "uturis-slide-pdf"
+description = "Writes slides as PDF files"
+publish = false
+
+[lints]
+workspace = true
+
+[package.version]
+workspace = true
+
+[package.edition]
+workspace = true
+
+[package.rust-version]
+workspace = true
+
+[package.license]
+workspace = true
+
+[package.repository]
+workspace = true
+
+[dependencies.deckcraft-fonts]
+path = "../../vendor/deckcraft-fonts"
+package = "uturis-deckcraft-fonts"
+
+[dependencies.deckcraft-geom]
+git = "https://github.com/storytold/deckcraft"
+rev = "d188f9f875820488b7f6bf67b1f32e23b11fd184"
+
+[dependencies.deckcraft-model]
+git = "https://github.com/storytold/deckcraft"
+rev = "d188f9f875820488b7f6bf67b1f32e23b11fd184"
+
+[dependencies.deckcraft-render]
+path = "../../vendor/deckcraft-render"
+package = "uturis-deckcraft-render"
+
+[dependencies.deckcraft-text]
+path = "../../vendor/deckcraft-text"
+package = "uturis-deckcraft-text"
+
+[dependencies.image]
+version = "0.25.10"
+default-features = false
+features = [ "jpeg", "png",]
+
+[dependencies.krilla]
+default-features = false
+features = [ "raster-images", "rayon",]
+path = "../../vendor/krilla"
+package = "uturis-krilla"
+
+[dependencies.kurbo]
+version = "0.13.2"
+
+[dependencies.skrifa]
+version = "0.47.0"
+
+[dependencies.thiserror]
+version = "2.0.21"
+
+[dependencies.uturis-pdf-pictures]
+path = "../pdf-pictures"

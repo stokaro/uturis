@@ -1,0 +1,29 @@
+[package]
+name = "uturis-test-documents"
+description = "Synthetic documents for the tests of Depaper"
+publish = false
+
+[dependencies]
+png = "0.18"
+
+[lints]
+workspace = true
+
+[package.version]
+workspace = true
+
+[package.edition]
+workspace = true
+
+[package.rust-version]
+workspace = true
+
+[package.license]
+workspace = true
+
+[package.repository]
+workspace = true
+
+[dependencies.zip]
+version = "9.10.1"
+default-features = false

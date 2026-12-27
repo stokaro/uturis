@@ -1,0 +1,35 @@
+[package]
+name = "uturis-deckcraft-fonts"
+version = "0.20.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "DeckCraft fonts: font database (craft-fonts + system), substitutes for Office fonts, metrics, outlines, shaping"
+publish = false
+
+[target]
+
+[dependencies.craft]
+git = "https://github.com/storytold/craft-libs"
+rev = "c7f3ca30aba60683533097983e3a3a18eace6348"
+version = "0.1.0"
+features = [ "font-catalog",]
+
+[dependencies.kurbo]
+version = "0.13"
+features = [ "serde",]
+
+[dependencies.skrifa]
+version = "0.47"
+
+[dependencies.harfrust]
+version = "0.13"
+
+[dependencies.unicode-bidi]
+version = "0.3"
+
+[dependencies.log]
+version = "0.4"
+
+[dependencies.epaint_default_fonts]
+path = "../../crates/last-font"
+package = "uturis-last-font"
