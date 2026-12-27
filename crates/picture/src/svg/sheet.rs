@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use uturis_base::Result;
 
-use super::elements::{Elements, own};
+use super::elements::Elements;
 use super::value::{Link, end_of, starts_with};
 use super::work::Work;
 
@@ -18,9 +18,11 @@ const DEEPEST: u32 = 5;
 /// All rules of a drawing.
 #[derive(Default)]
 pub struct Sheet<'a> {
-    selectors: Vec<(Selector<'a>, Rc<[Declaration<'a>]>)>,
+    rules: Vec<Rule<'a>>,
     /// The selectors that can fit an element, by their last part.
     by_end: HashMap<End<'a>, Vec<usize>>,
+    /// The names of `@layer`, in the order of the file.
+    layers: Vec<&'a str>,
     pub missed: Missed,
 }
 
@@ -31,6 +33,18 @@ pub struct Missed {
     pub parts: u32,
     pub has_movement: bool,
 }
+
+struct Rule<'a> {
+    layer: Layer,
+    selector: Selector<'a>,
+    declarations: Rc<[Declaration<'a>]>,
+}
+
+/// The place of a `@layer` among the others. The later one wins, and what is in none of them wins
+/// over all.
+type Layer = usize;
+
+const NO_LAYER: Layer = usize::MAX;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Declaration<'a> {
@@ -88,6 +102,8 @@ enum Condition<'a> {
     Root,
     Not(Vec<Part<'a>>),
     Any(Vec<Part<'a>>),
+    /// The same, but it does not count for the weight.
+    Where(Vec<Part<'a>>),
     /// `:hover` and others that a picture never has.
     Never,
 }
@@ -149,6 +165,8 @@ pub fn declarations<'a>(text: &'a str, work: &mut Work) -> Result<Vec<Declaratio
             }
             _ => (value, false),
         };
+        // It takes 40 bytes, and is looked at several times.
+        work.pay(100)?;
         found.push(Declaration {
             name: name.trim_ascii(),
             value,
@@ -161,10 +179,10 @@ pub fn declarations<'a>(text: &'a str, work: &mut Work) -> Result<Vec<Declaratio
 impl<'a> Sheet<'a> {
     /// Adds the rules of one `style` element, whose text has no comments any more.
     pub fn read(&mut self, text: &'a str, work: &mut Work) -> Result<()> {
-        self.block(text, 0, work)
+        self.block(text, 0, NO_LAYER, work)
     }
 
-    fn block(&mut self, text: &'a str, level: u32, work: &mut Work) -> Result<()> {
+    fn block(&mut self, text: &'a str, level: u32, layer: Layer, work: &mut Work) -> Result<()> {
         // Each level reads its text again.
         work.pay(text.len())?;
         let mut rest = next_rule(text);
@@ -174,10 +192,15 @@ impl<'a> Sheet<'a> {
                 let (before, after) = rule.split_at(end);
                 if let Some(block) = after.strip_prefix('{') {
                     let end = end_of(block, "}").unwrap_or(block.len());
-                    self.at_rule(before, &block[..end], level, work)?;
+                    self.at_rule(before, &block[..end], level, layer, work)?;
                     rest = block.get(end + 1..).unwrap_or_default();
                 } else {
                     self.missed.outside += u32::from(starts_with(before, "import"));
+                    if let Some(names) = before.strip_prefix("layer") {
+                        for name in names.split(',') {
+                            self.layer(name.trim_ascii(), work)?;
+                        }
+                    }
                     rest = after.get(1..).unwrap_or_default();
                 }
             } else {
@@ -186,7 +209,7 @@ impl<'a> Sheet<'a> {
                 };
                 let block = &rest[start + 1..];
                 let end = end_of(block, "}").unwrap_or(block.len());
-                self.rule(&rest[..start], &block[..end], work)?;
+                self.rule(&rest[..start], &block[..end], layer, work)?;
                 rest = block.get(end + 1..).unwrap_or_default();
             }
             rest = next_rule(rest);
@@ -194,22 +217,42 @@ impl<'a> Sheet<'a> {
         Ok(())
     }
 
+    /// The place of the layer with this name. One without a name is a new one.
+    fn layer(&mut self, name: &'a str, work: &mut Work) -> Result<Layer> {
+        work.pay(self.layers.len() * (1 + name.len() / 16))?;
+        let old = self.layers.iter().position(|it| *it == name);
+        if let Some(old) = old.filter(|_| !name.is_empty()) {
+            return Ok(old);
+        }
+        work.keep(size_of::<&str>())?;
+        self.layers.push(name);
+        Ok(self.layers.len() - 1)
+    }
+
     fn at_rule(
         &mut self,
         before: &'a str,
         block: &'a str,
         level: u32,
+        layer: Layer,
         work: &mut Work,
     ) -> Result<()> {
         let end = before.find(|c: char| c.is_ascii_whitespace() || c == '(');
         let (name, condition) = before.split_at(end.unwrap_or(before.len()));
         match name.trim_start_matches("-webkit-") {
             "media" if level < DEEPEST => match fits_media(condition) {
-                Some(true) => self.block(block, level + 1, work)?,
+                Some(true) => self.block(block, level + 1, layer, work)?,
                 Some(false) => {}
                 None => self.missed.parts += 1,
             },
-            "layer" if level < DEEPEST => self.block(block, level + 1, work)?,
+            "layer" if level < DEEPEST => {
+                // One inside of another one counts as a part of that.
+                let layer = match layer {
+                    NO_LAYER => self.layer(condition.trim_ascii(), work)?,
+                    outer => outer,
+                };
+                self.block(block, level + 1, layer, work)?;
+            }
             "font-face" => {
                 let source = block
                     .find("url(")
@@ -229,9 +272,23 @@ impl<'a> Sheet<'a> {
         Ok(())
     }
 
-    fn rule(&mut self, selectors: &'a str, block: &'a str, work: &mut Work) -> Result<()> {
+    fn rule(
+        &mut self,
+        selectors: &'a str,
+        block: &'a str,
+        layer: Layer,
+        work: &mut Work,
+    ) -> Result<()> {
         work.pay(selectors.len())?;
-        let declarations: Rc<[_]> = declarations(block, work)?.into();
+        let mut declarations = declarations(block, work)?;
+        // A rule inside of a rule. Nothing here reads these.
+        let has_block = |it: &Declaration| {
+            !it.name.starts_with("--") && (it.name.contains('{') || it.value.contains('{'))
+        };
+        self.missed.parts += u32::from(declarations.iter().any(has_block));
+        declarations.retain(|it| !has_block(it));
+        work.keep(declarations.len() * size_of::<Declaration>())?;
+        let declarations: Rc<[_]> = declarations.into();
         if declarations.is_empty() {
             return Ok(());
         }
@@ -241,10 +298,14 @@ impl<'a> Sheet<'a> {
             let selector = &rest[..end.unwrap_or(rest.len())];
             match Selector::read(selector.trim_ascii(), work)? {
                 Some(selector) => {
-                    let index = self.selectors.len();
+                    let index = self.rules.len();
                     let end = self.by_end.entry(selector.last.end()).or_default();
                     end.push(index);
-                    self.selectors.push((selector, declarations.clone()));
+                    self.rules.push(Rule {
+                        layer,
+                        selector,
+                        declarations: declarations.clone(),
+                    });
                 }
                 None => self.missed.parts += 1,
             }
@@ -255,22 +316,22 @@ impl<'a> Sheet<'a> {
         }
     }
 
-    /// The rules for this element, the one that wins last. Important declarations have to come behind
-    /// all others.
+    /// The rules for this element with their layers, the one that wins last. Important declarations
+    /// have to come behind all others, and win in the opposite order of the layers.
     pub fn for_element(
         &self,
         elements: &Elements<'a, '_>,
         element: usize,
         work: &mut Work,
-    ) -> Result<Vec<&Rc<[Declaration<'a>]>>> {
-        if self.selectors.is_empty() {
+    ) -> Result<Vec<(Layer, &[Declaration<'a>])>> {
+        if self.rules.is_empty() {
             return Ok(Vec::new());
         }
-        let node = elements[element].node;
-        let mut ends = vec![End::All, End::Name(node.tag_name().name())];
-        ends.extend(own(node, "id").map(End::Id));
-        let classes = own(node, "class").unwrap_or_default();
-        work.pay(classes.len())?;
+        let name = elements.name(element);
+        work.pay(name.len())?;
+        let mut ends = vec![End::All, End::Name(name)];
+        ends.extend(elements.value(element, "id", work)?.map(End::Id));
+        let classes = elements.value(element, "class", work)?.unwrap_or_default();
         // A class that is there twice counts once.
         let classes: HashSet<_> = classes.split_ascii_whitespace().collect();
         ends.extend(classes.into_iter().map(End::Class));
@@ -278,14 +339,19 @@ impl<'a> Sheet<'a> {
         let mut found = Vec::new();
         for index in ends.iter().filter_map(|end| self.by_end.get(end)).flatten() {
             work.pay(20)?;
-            let (selector, _) = &self.selectors[*index];
-            if selector.fits(elements, element, work)? {
-                found.push((selector.weight, *index));
+            let rule = &self.rules[*index];
+            if rule.selector.fits(elements, element, work)? {
+                found.push((rule.layer, rule.selector.weight, *index));
             }
         }
         found.sort_unstable();
-        let rules = found.into_iter().map(|(_, index)| &self.selectors[index].1);
-        Ok(rules.collect())
+        let mut rules = Vec::with_capacity(found.len());
+        for (layer, _, index) in found {
+            let declarations = &self.rules[index].declarations;
+            work.pay(20 * declarations.len())?;
+            rules.push((layer, declarations.as_ref()));
+        }
+        Ok(rules)
     }
 }
 
@@ -342,7 +408,8 @@ fn fits_media(condition: &str) -> Option<bool> {
 impl<'a> Selector<'a> {
     /// Nothing if it has something that is not known here.
     fn read(text: &'a str, work: &mut Work) -> Result<Option<Self>> {
-        work.pay(text.len())?;
+        // A letter can become a condition of 30 bytes.
+        work.keep(size_of::<Self>() + 30 * text.len())?;
         let mut parts = Vec::new();
         let mut rest = text;
         let mut place = Place::AnyParent;
@@ -496,6 +563,7 @@ impl<'a> Part<'a> {
                         *all += own;
                     }
                 }
+                Condition::Where(_) => {}
                 _ => weight[1] += 1,
             }
         }
@@ -504,21 +572,15 @@ impl<'a> Part<'a> {
     fn fits(&self, elements: &Elements, at: usize, work: &mut Work) -> Result<bool> {
         work.pay(10)?;
         let element = &elements[at];
-        let node = element.node;
-        if self
-            .element
-            .is_some_and(|name| name != node.tag_name().name())
-        {
-            return Ok(false);
+        if let Some(name) = self.element {
+            work.pay(name.len() / 16)?;
+            if name != elements.name(at) {
+                return Ok(false);
+            }
         }
         for condition in &self.conditions {
             work.pay(10)?;
-            let mut value = |name: &str| -> Result<Option<&str>> {
-                work.pay(4 * node.attributes().len())?;
-                let value = own(node, name);
-                work.pay(value.map_or(0, str::len))?;
-                Ok(value)
-            };
+            let mut value = |name: &str| elements.value(at, name, work);
             let is_true = match condition {
                 Condition::Class(name) => value("class")?
                     .is_some_and(|it| it.split_ascii_whitespace().any(|it| it == *name)),
@@ -544,12 +606,12 @@ impl<'a> Part<'a> {
                 }
                 Condition::Only => elements.children_of(element.parent) == 1,
                 Condition::Root => element.parent.is_none(),
-                Condition::Not(parts) | Condition::Any(parts) => {
+                Condition::Not(parts) | Condition::Any(parts) | Condition::Where(parts) => {
                     let mut has_one = false;
                     for part in parts {
                         has_one |= part.fits(elements, at, work)?;
                     }
-                    has_one == matches!(condition, Condition::Any(_))
+                    has_one != matches!(condition, Condition::Not(_))
                 }
                 Condition::Never => false,
             };
@@ -623,7 +685,8 @@ impl<'a> Condition<'a> {
                 child(every, first, name == "nth-last-child")
             }
             ("not", Some(inside)) => Self::Not(parts(inside, level)?),
-            ("is" | "where", Some(inside)) => Self::Any(parts(inside, level)?),
+            ("is", Some(inside)) => Self::Any(parts(inside, level)?),
+            ("where", Some(inside)) => Self::Where(parts(inside, level)?),
             (
                 "hover" | "focus" | "focus-within" | "focus-visible" | "active" | "visited"
                 | "target" | "checked" | "disabled" | "before" | "after" | "first-line"

@@ -70,7 +70,12 @@ pub fn path(data: &str) -> Option<Path> {
             return None;
         }
         at = end;
-        path.points += 0.5;
+        // Each number of these two is a point, and for the others at least two are one.
+        path.points += if matches!(command, b'H' | b'V') {
+            1.0
+        } else {
+            0.5
+        };
         reach += value.abs();
         if command == b'A' {
             match index % 7 {
@@ -84,6 +89,8 @@ pub fn path(data: &str) -> Option<Path> {
     for [x, y] in radii {
         path.curves += curves(x, y, reach);
     }
+    // Each curve of an arc has a point too.
+    path.points += path.curves;
     Some(path)
 }
 
@@ -187,5 +194,8 @@ mod tests {
         assert_eq!(count("M0 0A0 5 0 0 1 10 0"), 1.0);
         assert!(path("M0 0A1e30 1 0 0 1 10 0").is_none());
         assert_eq!(path("M0 0L10 10 20 20").unwrap().points, 5.0);
+        // At least one for each line and each curve.
+        assert_eq!(path("M0 0H1 2 3").unwrap().points, 6.0);
+        assert!(path("M0 0A5 5 0 0 1 10 0").unwrap().points > 5.0);
     }
 }

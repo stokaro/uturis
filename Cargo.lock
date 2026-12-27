@@ -1898,6 +1898,7 @@ dependencies = [
  "png",
  "resvg",
  "ruzstd",
+ "skrifa 0.50.0",
  "svgtypes",
  "tiff",
  "uturis-base",

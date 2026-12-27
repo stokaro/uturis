@@ -10,8 +10,12 @@ use crate::Picture;
 mod cost;
 mod detect;
 #[cfg(feature = "svg")]
+mod drawing;
+#[cfg(feature = "svg")]
 mod elements;
 mod fonts;
+#[cfg(feature = "svg")]
+mod letters;
 #[cfg(feature = "svg")]
 mod numbers;
 #[cfg(feature = "svg")]
@@ -156,7 +160,8 @@ impl Drawing {
         self.0.size()
     }
 
-    /// The words that the drawing shows, with a line for each element `text`.
+    /// The words that the drawing shows, with a line for each element `text`. Behind them are the
+    /// words of HTML and of other parts that are not drawn.
     ///
     /// If a text has no font at all, it is not drawn. Then these are all words of the file, also
     /// those that it hides.
