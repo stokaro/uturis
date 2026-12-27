@@ -1,0 +1,39 @@
+[package]
+name = "uturis-text"
+description = "Read-only text previews"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = ["source", "tables", "data", "books", "notebooks", "markup", "manual", "diff", "terminal", "cards"]
+source = ["dep:two-face", "dep:syntect"]
+tables = ["dep:csv"]
+data = ["dep:serde_json", "dep:toml", "dep:serde_yaml_ng", "dep:roxmltree"]
+books = ["dep:html5gum", "dep:roxmltree", "dep:mailparse", "dep:base64"]
+notebooks = ["dep:base64", "dep:serde_json"]
+markup = []
+manual = []
+diff = []
+terminal = []
+cards = []
+
+[dependencies]
+uturis-base = { path = "../base" }
+encoding_rs = "0.8"
+two-face = {version="0.5.3",default-features=false,features=["syntect-fancy"],optional=true}
+syntect = {version="5.3",default-features=false,features=["regex-fancy","parsing"],optional=true}
+csv = {version="1.4",optional=true}
+serde_json = {version="1", optional=true}
+toml = {version="1",optional=true}
+serde_yaml_ng = {version="0.10",optional=true}
+roxmltree = {version="0.21",optional=true}
+mailparse = {version="0.16",optional=true}
+base64 = {version="0.22",optional=true}
+html5gum = { version = "0.9.2", optional = true }
