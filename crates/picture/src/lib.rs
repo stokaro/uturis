@@ -43,16 +43,20 @@
 //! formats can give one. The result then says why rows are missing, and what it shows instead: gray
 //! for JPEG, and for PNG and TIFF white, or transparent pixels if there is alpha. It says how many
 //! rows are missing if the file is cut, and for a TIFF. In a damaged JPEG or PNG, rows that are shown
-//! can be wrong too, so there is no exact number. For a damaged PNG, `at_least` still counts the rows
-//! that are not shown. It is 0 for a damaged JPEG, also if its end is missing too, because the
-//! decoder goes on behind the damage. A program can use the number to refuse a picture that is almost
-//! empty.
+//! can be wrong too, so there is no exact number. But `at_least` still counts the rows at the end that
+//! are not shown: all behind the damage in a PNG, and in a JPEG those that stay gray, because its
+//! decoder can go on behind the damage. A program can use the number to refuse a picture that is
+//! almost empty. It is 0 for a progressive JPEG, and for one that is too large to be decoded whole. A
+//! page that is exactly as gray itself, with 128 in each channel, cannot be told apart from an empty
+//! one if it is damaged.
 //!
 //! Some programs write bytes in front of a marker of a JPEG that do not belong there. As in libjpeg,
 //! they change nothing. There is a note if they are not all zeros and could belong to the picture:
 //! more than 5 can be a segment that lost its marker, and with it for example the colors. Directly
 //! behind a table, one is enough, because it can be the last number of a table that got too long. So
-//! a file whose picture is right can have this note too.
+//! a file whose picture is right can have this note too. With four colors and without the mark of
+//! Adobe, such a file is an error, because the lost segment can be the one that says which way around
+//! the values are.
 //!
 //! A fax of group 3 can lose lines in two ways, and each has a note of its own. A damaged line shows
 //! the line above it, as fax machines do it. Lines that are not there are white, or black in a file
