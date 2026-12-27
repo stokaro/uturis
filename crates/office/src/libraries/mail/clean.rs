@@ -333,7 +333,7 @@ fn data(source: &str) -> Option<Picture> {
     Some(Picture {
         id: String::new(),
         place: String::new(),
-        content: content.ok()?,
+        content: content.ok()?.into(),
     })
 }
 
@@ -691,7 +691,7 @@ mod tests {
         let picture = Picture {
             id: String::new(),
             place: "http://a.test/a.png".into(),
-            content: b"GIF89a".to_vec(),
+            content: b"GIF89a".to_vec().into(),
         };
         let cleaned = cleaned(
             "<img src=\" http://a.test/a.png\"><img src=\"http://a.test/b.png\">\
@@ -710,7 +710,7 @@ mod tests {
             ]
         );
         assert_eq!(cleaned.inside.len(), 2);
-        assert_eq!(cleaned.inside[0].content, b"GIF89a\0");
+        assert_eq!(cleaned.inside[0].content.as_slice(), b"GIF89a\0");
         assert_eq!((cleaned.on_servers, cleaned.lost.len()), (1, 3));
     }
 
@@ -825,7 +825,7 @@ mod tests {
         let pictures = [Picture {
             id: "own@x".into(),
             place: "http://a.test/3".into(),
-            content: b"GIF89a".to_vec(),
+            content: b"GIF89a".to_vec().into(),
         }];
         for html in HOSTILE {
             check(&cleaned(html, &pictures).html);
@@ -879,7 +879,7 @@ mod tests {
         let picture = |id: &str, content: &[u8]| Picture {
             place: String::new(),
             id: id.into(),
-            content: content.into(),
+            content: content.to_vec().into(),
         };
         let pictures = [
             picture("text@b.test", b"Only words"),

@@ -147,13 +147,7 @@ fn draw(
     file: crate::Input<'_>,
     left: &mut usize,
 ) -> Result<(Vec<u8>, Vec<Missing>)> {
-    let own = |address: &str| {
-        let place = pictures
-            .iter()
-            .enumerate()
-            .find(|(place, _)| clean::address(*place) == address);
-        place.map(|(_, picture)| Arc::new(picture.content.clone()))
-    };
+    let own = |address: &str| picture_bytes(pictures, address);
     let page = format!("<!DOCTYPE html><html><body>{html}</body></html>");
     let mut document =
         wordcraft_formats::html::import_on(&page, &own, &paper()).map_err(unreadable)?;
@@ -219,4 +213,23 @@ fn lost_pictures(message: &Cleaned) -> Vec<Missing> {
         }));
     }
     missing
+}
+
+fn picture_bytes(pictures: &[Picture], address: &str) -> Option<Arc<Vec<u8>>> {
+    pictures
+        .iter()
+        .enumerate()
+        .find(|(place, _)| clean::address(*place) == address)
+        .map(|(_, picture)| Arc::clone(&picture.content))
+}
+
+#[test]
+fn repeated_images_share_the_attachment() {
+    let pictures = [Picture {
+        id: String::new(),
+        place: String::new(),
+        content: Arc::new(vec![1]),
+    }];
+    let load = || picture_bytes(&pictures, &clean::address(0)).unwrap();
+    assert!(Arc::ptr_eq(&load(), &load()));
 }

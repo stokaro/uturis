@@ -6,6 +6,7 @@ pub struct Package<'a> {
     parts: &'a crate::package::Package<'a>,
     stop: &'a uturis_base::Stop,
     failure: &'a RefCell<Option<Failure>>,
+    incomplete: Option<&'a std::cell::Cell<bool>>,
 }
 impl<'a> Package<'a> {
     pub fn open(file: crate::Input<'a>) -> Option<Self> {
@@ -13,6 +14,7 @@ impl<'a> Package<'a> {
             parts: file.package?,
             stop: file.stop,
             failure: file.failure?,
+            incomplete: file.incomplete,
         })
     }
     pub fn names(&self) -> Vec<String> {
@@ -28,6 +30,14 @@ impl<'a> Package<'a> {
         match self.parts.read(name, most, self.stop) {
             Ok(bytes) => Some(bytes),
             Err(Failure::MissingPart) => None,
+            // The converter can still have pages from the other parts. Keep
+            // reading them and flag the incomplete comparison for this call.
+            Err(Failure::Damaged { .. } | Failure::EndMissing | Failure::DuplicatePart)
+                if let Some(incomplete) = self.incomplete =>
+            {
+                incomplete.set(true);
+                None
+            }
             Err(error) => {
                 self.failure.replace(Some(error));
                 None

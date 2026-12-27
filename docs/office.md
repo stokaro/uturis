@@ -16,6 +16,21 @@ The limit applies before drawing. The text may include later pages. Check
 limits in its worker. A stop is checked between library calls. An individual
 layout or export cannot be interrupted.
 
+## Damaged parts and resource limits
+
+If the converter can still produce pages, a damaged optional package part
+sets `Missing::NotCompared`. Other parts can still be read. A password,
+cancellation, timeout or exceeded budget stops conversion. An unreadable
+required part can leave the converter without a document.
+
+Only `Limits::input_bytes` bounds this input. The package budget applies to
+the adapter. ArtCraft also parses the original bytes itself. With a package, conversion checks declared XML and relationship sizes
+before layout. The adapter must enforce real sizes while reading. A small input can require much more memory during layout. Use a
+separate worker with a generous stack. A 2 MiB thread stack may be insufficient.
+`uturis-child` does not enforce a memory limit on macOS. An allocation
+failure can end the process. Use a parent deadline to stop a library call
+that cannot check for cancellation.
+
 ## Updating the copies
 
 See [ORIGINS.md](../ORIGINS.md) for all revisions. Use the same revisions

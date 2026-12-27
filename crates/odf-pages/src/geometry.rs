@@ -551,7 +551,13 @@ impl<'a, 'r> Pen<'a, 'r> {
                 let (start, end) = (on_ellipse(n[2]), on_ellipse(n[2] + n[3]));
                 let from = start.to_radians();
                 let middle = self.at - Vec2::new(radii.x * from.cos(), radii.y * from.sin());
-                self.arc(middle, radii, start, end - start, false);
+                self.arc(
+                    middle,
+                    radii,
+                    start,
+                    (end - start).clamp(-360.0, 360.0),
+                    false,
+                );
             }
             _ => {}
         }
@@ -604,6 +610,19 @@ mod tests {
         read(attributes, formulas).unwrap().paths[0]
             .d
             .replace(".000", "")
+    }
+
+    #[test]
+    fn repeated_turns_draw_one_ellipse_in_the_same_direction() {
+        let arc = |turn| {
+            first_path(
+                &format!(r#"draw:enhanced-path="M 0 0 G 20 10 0 {turn} N""#),
+                &[],
+            )
+        };
+        for turn in [-360, 360] {
+            assert_eq!(arc(turn * 5), arc(turn));
+        }
     }
 
     #[test]

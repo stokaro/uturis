@@ -132,6 +132,30 @@ impl<'a> Package<'a> {
             skipped,
         })
     }
+    // Some converters decompress XML again from the original bytes. Reject
+    // implausible declarations before passing the bytes to those libraries.
+    pub(crate) fn check_xml(&self, stop: &Stop) -> Result<()> {
+        let mut left = self.budget.total;
+        for entry in &self.entries {
+            stop.check()?;
+            let Some((_, ext)) = entry.name.rsplit_once('.') else {
+                continue;
+            };
+            if !ext.eq_ignore_ascii_case("xml") && !ext.eq_ignore_ascii_case("rels") {
+                continue;
+            }
+            if let Some(size) = entry.size {
+                if size > self.budget.part {
+                    return Err(limit(self.budget.part, Some(size)));
+                }
+                left = left
+                    .checked_sub(size)
+                    .ok_or_else(|| limit(self.budget.total, None))?;
+            }
+        }
+        Ok(())
+    }
+
     /// Counts of names omitted from [Self::names].
     pub fn skipped(&self) -> Skipped {
         self.skipped
