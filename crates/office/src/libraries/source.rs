@@ -47,11 +47,22 @@ pub fn read(file: crate::Input<'_>, kind: Kind) -> Option<Source> {
     };
     let mut left = MOST_BYTES;
     let mut words = Words::new(kind);
-    let mut is_compared = true;
+    // A name shared by two entries is absent from the unique names below.
+    let mut is_compared = !file.package.is_some_and(|parts| {
+        parts
+            .duplicates()
+            .any(|name| has_words(name) || is_at_the_edge(name, kind))
+    });
     let mut damaged = 0;
     for name in package.names() {
         let has_words = has_words(&name);
         if !has_words && !is_at_the_edge(&name, kind) {
+            continue;
+        }
+        // This is a second, optional reading. Do not request a part that
+        // cannot fit in the remaining comparison budget.
+        if package.size(&name).is_some_and(|size| size > left) {
+            is_compared = false;
             continue;
         }
         let content = package.read(&name, left);

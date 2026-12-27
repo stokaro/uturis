@@ -48,7 +48,7 @@ pub struct Picture {
     pub id: String,
     /// The address that the picture had, from `Content-Location`.
     pub place: String,
-    pub content: Vec<u8>,
+    pub content: std::sync::Arc<Vec<u8>>,
 }
 
 impl Picture {
@@ -157,7 +157,7 @@ impl Letter {
             self.pictures.push(Picture {
                 id: id.trim().trim_matches(['<', '>']).to_owned(),
                 place: place.trim().to_owned(),
-                content: part.decoded().into_owned(),
+                content: part.decoded().into_owned().into(),
             });
         }
     }

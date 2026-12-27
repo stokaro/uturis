@@ -197,6 +197,15 @@ impl<'a, 'r, 'f> Canvas<'a, 'r, 'f> {
     /// All objects inside of a page or a group. A higher number at an object
     /// means that it stands above the others.
     pub fn draw_all(&mut self, parent: &'a El) {
+        self.children(parent, 0);
+    }
+
+    fn children(&mut self, parent: &'a El, depth: usize) {
+        // Groups and links both descend through the same drawing stack.
+        if depth >= 32 {
+            self.around.store.lost.is_cut = true;
+            return;
+        }
         let mut objects: Vec<_> = parent.elements().collect();
         objects.sort_by_key(|object| {
             let index = object.attr("draw:z-index");
@@ -212,11 +221,15 @@ impl<'a, 'r, 'f> Canvas<'a, 'r, 'f> {
                 }
                 return;
             }
-            self.draw(object);
+            self.draw_at_depth(object, depth);
         }
     }
 
     pub fn draw(&mut self, object: &'a El) {
+        self.draw_at_depth(object, 0);
+    }
+
+    fn draw_at_depth(&mut self, object: &'a El, depth: usize) {
         if !self.is_shown(object) {
             if self.shown.is_none() {
                 self.empty_field(object);
@@ -225,13 +238,13 @@ impl<'a, 'r, 'f> Canvas<'a, 'r, 'f> {
         }
         let before = self.shapes.len();
         match object.name.as_str() {
-            "draw:g" => self.draw_all(object),
+            "draw:g" => self.children(object, depth + 1),
             "draw:a" => {
                 let outer = self.link.clone();
                 self.link = object
                     .attr("xlink:href")
                     .and_then(|link| self.link_to(link));
-                self.draw_all(object);
+                self.children(object, depth + 1);
                 self.link = outer;
             }
             "draw:frame" => self.frame(object),

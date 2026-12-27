@@ -315,7 +315,14 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// The file is damaged, is no file of this kind, is too old, or needs a
 /// password.
 pub fn convert(file: crate::Input<'_>, kind: Kind) -> Result<Converted> {
-    file.run(|input| libraries::convert(input, kind))
+    if let Some(package) = file.package {
+        package.check_xml(file.stop).map_err(Error::Package)?;
+    }
+    Input {
+        recover_parts: true,
+        ..file
+    }
+    .run(|input| libraries::convert(input, kind))
 }
 
 /// Reads a mail and draws it. Times are shown in `zone`.
@@ -400,6 +407,7 @@ pub struct Input<'a> {
     pages: usize,
     stop: &'a Stop,
     failure: Option<&'a RefCell<Option<package::Failure>>>,
+    recover_parts: bool,
 }
 impl<'a> Input<'a> {
     /// Reject oversized inputs before parsing. The default renders all pages.
@@ -417,6 +425,7 @@ impl<'a> Input<'a> {
             bytes,
             package: None,
             failure: None,
+            recover_parts: false,
             pages: usize::MAX,
             stop,
         })

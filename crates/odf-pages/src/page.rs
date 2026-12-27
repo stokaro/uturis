@@ -527,6 +527,16 @@ mod tests {
     }
 
     #[test]
+    fn nested_groups_and_links_share_the_depth_limit() {
+        let objects = format!(
+            "{}<draw:rect svg:width='1cm' svg:height='1cm'/>{}",
+            "<draw:g><draw:a>".repeat(20),
+            "</draw:a></draw:g>".repeat(20)
+        );
+        assert!(drawing(&objects, 1, "").lost.is_cut);
+    }
+
+    #[test]
     fn a_page_can_have_only_so_many_objects() {
         let ellipse = r#"<draw:ellipse svg:width="1cm" svg:height="1cm"/>"#;
         let last =

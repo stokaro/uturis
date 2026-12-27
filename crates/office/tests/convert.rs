@@ -151,3 +151,138 @@ fn the_text_includes_the_rendered_list_number_once() {
         assert!(text.starts_with("1. Headingword"), "{text}");
     }
 }
+
+#[test]
+fn damaged_comparison_xml_keeps_the_pdf_but_a_password_or_limit_stops_it() {
+    struct Damaged<'a>(&'a Directory, fn() -> package::Failure);
+    impl package::Parts for Damaged<'_> {
+        fn list(
+            &self,
+            budget: package::Budget,
+            stop: &Stop,
+        ) -> package::Result<Vec<package::Entry>> {
+            self.0.list(budget, stop)
+        }
+        fn read(&self, id: usize, most: u64, stop: &Stop) -> package::Result<Vec<u8>> {
+            if self.0.0[id].0 == "word/document.xml" {
+                return Err((self.1)());
+            }
+            self.0.read(id, most, stop)
+        }
+    }
+    let directory = Directory(office::docx().parts);
+    let bytes = office::pack(&directory.0);
+    let stop = Stop::new();
+    let run = |fail| {
+        let adapter = Damaged(&directory, fail);
+        let parts = package::Package::open(&adapter, package::Budget::default(), &stop).unwrap();
+        let input = Input::new(&bytes, &Limits::default(), &stop)
+            .unwrap()
+            .with_parts(&parts);
+        convert(input, Kind::Docx)
+    };
+    let result = run(|| package::Failure::damaged("part")).unwrap();
+    assert!(result.pdfs[0].starts_with(b"%PDF-"));
+    assert!(result.missing.contains(&Missing::NotCompared));
+    assert!(matches!(
+        run(|| package::Failure::PasswordNeeded),
+        Err(Error::Package(package::Failure::PasswordNeeded))
+    ));
+    assert!(matches!(
+        run(|| package::Failure::Limit {
+            kind: uturis_base::LimitKind::WorkBytes,
+            most: 12,
+            needed: None
+        }),
+        Err(Error::Package(package::Failure::Limit { .. }))
+    ));
+}
+
+#[test]
+fn declared_xml_sizes_are_checked_before_layout() {
+    let stop = Stop::new();
+    let directory = Directory(vec![
+        ("a.XML".into(), vec![0; 8]),
+        ("b.rels".into(), vec![0; 7]),
+    ]);
+    for (part, total) in [(7, 16), (8, 14)] {
+        let budget = package::Budget {
+            part,
+            total,
+            ..Default::default()
+        };
+        let parts = package::Package::open(&directory, budget, &stop).unwrap();
+        let file = Input::new(b"unreadable", &Limits::default(), &stop)
+            .unwrap()
+            .with_parts(&parts);
+        assert!(matches!(
+            convert(file, Kind::Docx),
+            Err(Error::Package(package::Failure::Limit { .. }))
+        ));
+    }
+}
+
+#[test]
+fn a_duplicate_part_excluded_from_comparison_is_reported() {
+    let stop = Stop::new();
+    let mut directory = Directory(office::docx().parts);
+    let bytes = office::pack(&directory.0);
+    for _ in 0..2 {
+        directory.0.push(("word/media/x.png".into(), Vec::new()));
+    }
+    let parts = package::Package::open(&directory, package::Budget::default(), &stop).unwrap();
+    let input = Input::new(&bytes, &Limits::default(), &stop)
+        .unwrap()
+        .with_parts(&parts);
+    let result = convert(input, Kind::Docx).unwrap();
+    assert!(!result.missing.contains(&Missing::NotCompared));
+    directory.0.push(("word/document.xml".into(), Vec::new()));
+    let parts = package::Package::open(&directory, package::Budget::default(), &stop).unwrap();
+    assert_eq!(parts.skipped().duplicate, 2);
+    let input = Input::new(&bytes, &Limits::default(), &stop)
+        .unwrap()
+        .with_parts(&parts);
+    let result = convert(input, Kind::Docx).unwrap();
+    assert!(result.pdfs[0].starts_with(b"%PDF-"));
+    assert!(result.missing.contains(&Missing::NotCompared));
+}
+
+#[test]
+fn an_oversized_comparison_part_is_not_requested() {
+    struct Slides(Directory);
+    impl package::Parts for Slides {
+        fn list(
+            &self,
+            budget: package::Budget,
+            stop: &Stop,
+        ) -> package::Result<Vec<package::Entry>> {
+            let mut entries = self.0.list(budget, stop)?;
+            entries.push(package::Entry {
+                id: usize::MAX,
+                name: "ppt/slides/slide99.xml".into(),
+                size: Some(300 << 20),
+            });
+            Ok(entries)
+        }
+        fn read(&self, id: usize, most: u64, stop: &Stop) -> package::Result<Vec<u8>> {
+            assert_ne!(id, usize::MAX);
+            self.0.read(id, most, stop)
+        }
+    }
+    let stop = Stop::new();
+    let slides = office::pptx();
+    let bytes = office::pack(&slides.parts);
+    let directory = Slides(Directory(slides.parts));
+    let budget = package::Budget {
+        part: 512 << 20,
+        total: 512 << 20,
+        ..Default::default()
+    };
+    let parts = package::Package::open(&directory, budget, &stop).unwrap();
+    let input = Input::new(&bytes, &Limits::default(), &stop)
+        .unwrap()
+        .with_parts(&parts);
+    let result = convert(input, Kind::Pptx).unwrap();
+    assert!(result.pdfs[0].starts_with(b"%PDF-"));
+    assert!(result.missing.contains(&Missing::NotCompared));
+}
