@@ -1169,3 +1169,32 @@ fn a_cut_or_changed_file_makes_no_panic() {
     }
     assert!(drawn > 50 && refused > 50, "{drawn} {refused}");
 }
+
+/// Some fonts have no outline for glyph zero. The renderer may then drop
+/// the whole label, including the record of which letters were missing.
+#[test]
+fn an_empty_missing_glyph_still_gives_a_note() {
+    let fonts = |_: &WantedFonts| {
+        let mut bytes = OPEN_SANS.to_vec();
+        let entry = bytes.windows(4).position(|s| s == b"loca").unwrap();
+        let start = u32::from_be_bytes(bytes[entry + 8..entry + 12].try_into().unwrap()) as usize;
+        // Open Sans uses short offsets. Give glyph zero an empty range.
+        bytes.copy_within(start + 2..start + 4, start);
+        let mut fonts = Fonts::new();
+        fonts.add_bytes(bytes);
+        fonts.set_usual(UsualFont::Serif, "Open Sans");
+        fonts
+    };
+    for prefix in ["", "<text y='20'>Name</text>"] {
+        let text = square(&format!("{prefix}<text y='50'>猫犬猫</text>"));
+        let drawing = open_with(&text, fonts, &Limits::default()).unwrap();
+        assert!(drawing.text().ends_with("猫犬猫"));
+        assert_eq!(
+            drawing.not_shown(),
+            [NotShown::Characters {
+                count: 3,
+                known: vec!['犬', '猫']
+            }]
+        );
+    }
+}
