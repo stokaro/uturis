@@ -526,6 +526,7 @@ fn the_lost_lines_of_a_fax_are_counted_with_their_reasons() {
                 .unwrap();
             let lost = |missing, why, instead| NotShown::Rows {
                 missing: Some(missing),
+                at_least: missing,
                 why,
                 instead,
             };
@@ -584,6 +585,7 @@ fn a_cut_fax_says_that_its_end_is_missing() {
     let [
         NotShown::Rows {
             missing: Some(missing),
+            at_least,
             why: Gap::EndMissing,
             instead: Instead::White,
         },
@@ -592,7 +594,7 @@ fn a_cut_fax_says_that_its_end_is_missing() {
         panic!("{:?}", picture.not_shown);
     };
     // The cut is between two lines.
-    assert_eq!(missing, 25);
+    assert_eq!((missing, at_least), (25, 25));
     let error = common::decode(cut, &Request::full()).unwrap_err();
     assert!(matches!(error, Error::EndMissing), "{error:?}");
 }

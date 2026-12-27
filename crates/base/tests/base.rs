@@ -227,10 +227,21 @@ fn the_texts_of_the_notes_say_what_the_result_shows() {
     for (missing, why, instead, text) in texts {
         let rows = NotShown::Rows {
             missing,
+            at_least: missing.unwrap_or(0),
             why,
             instead,
         };
         assert_eq!(rows.to_string(), text);
+    }
+    for (at_least, start) in [(1, "at least 1 row is"), (7, "at least 7 rows are")] {
+        let rows = NotShown::Rows {
+            missing: None,
+            at_least,
+            why: Gap::Damaged,
+            instead: Instead::White,
+        };
+        let end = "missing, because the file is damaged, and the result shows white there";
+        assert_eq!(rows.to_string(), format!("{start} {end}"));
     }
     assert_eq!(
         NotShown::Depth { bits: 16 }.to_string(),

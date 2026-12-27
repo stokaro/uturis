@@ -202,6 +202,7 @@ fn read_rows(
                     // The checksum of a chunk comes after its rows. If it is wrong, nobody knows
                     // which of them are right.
                     missing: is_end.then_some(height - done),
+                    at_least: height - done,
                     why: None,
                     instead: match $channels {
                         4 => Instead::Transparent,
@@ -402,6 +403,7 @@ mod tests {
             let [
                 Note::Rows {
                     missing: Some(missing),
+                    at_least,
                     why: None,
                     instead: Instead::Transparent,
                 },
@@ -410,6 +412,7 @@ mod tests {
                 panic!("{:?}", decoded.notes);
             };
             assert!((1..SIZE[1]).contains(&missing), "{missing}");
+            assert_eq!(at_least, missing);
             let (image, full) = (decoded.image.into_rgba8(), result(side).into_rgba8());
             assert_eq!(image.dimensions(), full.dimensions());
             let done = (SIZE[1] - missing) * image.height() / SIZE[1];

@@ -1,4 +1,5 @@
-use std::io::BufRead;
+use std::io::{BufRead, Seek};
+use std::ops::Range;
 
 use image::{DynamicImage, GrayAlphaImage, GrayImage, RgbImage, RgbaImage};
 use uturis_base::{Error, Instead, LimitKind, Limits, Result, Source, Stop};
@@ -25,6 +26,11 @@ const SCALES: [JpegScale; 7] = [
     JpegScale::SevenEighths,
 ];
 
+/// No real file has bytes without a meaning at so many places.
+const MOST_FILLED: usize = 1000;
+/// A segment that says something about the picture is longer.
+const SHORT: u64 = 5;
+
 /// Memory for the decoder's sample planes, scan coefficients (when needed), and packed output.
 fn most_work(limits: &Limits) -> u64 {
     limits.decoder_bytes.saturating_mul(2)
@@ -39,7 +45,10 @@ fn read_info(source: &mut Source<'_>, frames: u32, limits: &Limits) -> Result<In
     let mut scan = Scan::default();
     scan.read(source.restart(), Until::Pixels, most_work(limits))?;
     let head = scan.head()?;
-    let mut decoder = decoder(source, false);
+    let stop = source.stop();
+    let input = Overlay::new(source, Default::default(), &[]).fill(&scan.filled);
+    let mut source = Source::new(input, stop);
+    let mut decoder = decoder(&mut source, false);
     decoder.decode_headers().map_err(decode_error)?;
     let exif = decoder.exif().map(Vec::as_slice);
     Ok(Info {
@@ -85,10 +94,16 @@ pub(crate) fn decode(
 
     // Some programs forget the last marker. With it, the decoder can say whether all rows are there.
     let end: &[u8] = if is_cut { &[0xff, 0xd9] } else { &[] };
-    let mut source = Source::new(Overlay::new(&mut *input, Default::default(), end), stop);
+    let overlay = Overlay::new(&mut *input, Default::default(), end).fill(&scan.filled);
+    let mut source = Source::new(overlay, stop);
     let (decoded, missing) = decode_with(&mut source, &scan, size, limits, true);
     match source.settle(decoded) {
-        Ok(decoded) if !is_cut => return Ok(decoded),
+        Ok(decoded) if !is_cut && !scan.may_lack_segment => return Ok(decoded),
+        Ok(decoded) if !is_cut => {
+            let error = Error::damaged("a segment of the JPEG has no marker");
+            allow_gap(error, may_have_gaps)?;
+            return Ok(with_note(decoded, None));
+        }
         Ok(decoded) if missing == Some(0) => return Ok(with_note(decoded, missing)),
         // The passes that are there have a value for each pixel, but some passes can be missing.
         Ok(_) => {}
@@ -99,7 +114,8 @@ pub(crate) fn decode(
     }
     drop(source);
     // The decoder now fills what it cannot read with gray.
-    let mut source = Source::new(&mut *input, stop);
+    let overlay = Overlay::new(&mut *input, Default::default(), &[]).fill(&scan.filled);
+    let mut source = Source::new(overlay, stop);
     let (decoded, _) = decode_with(&mut source, &scan, size, limits, false);
     Ok(with_note(source.settle(decoded)?, missing))
 }
@@ -109,15 +125,17 @@ pub(crate) fn decode(
 pub(crate) fn has_all_rows(source: &mut Source<'_>, size: u64, limits: &Limits) -> Result<bool> {
     let stop = source.stop();
     let end = (size.saturating_sub(2), vec![0xff, 0xd9]);
-    let mut whole = Source::new(Overlay::new(source, end, &[]), stop);
+    let mut whole = Source::new(Overlay::new(&mut *source, end.clone(), &[]), stop);
     let mut scan = Scan::default();
     let read = scan.read(&mut whole, Until::End, most_work(limits));
-    let decoded = match whole.settle(read) {
-        Ok(()) => decode_with(&mut whole, &scan, Size::Within(1), limits, true).0,
-        Err(error) => Err(error),
-    };
-    let decoded = whole.settle(decoded);
+    let read = whole.settle(read);
     drop(whole);
+    let decoded = read.and_then(|()| {
+        let overlay = Overlay::new(&mut *source, end, &[]).fill(&scan.filled);
+        let mut whole = Source::new(overlay, stop);
+        let decoded = decode_with(&mut whole, &scan, Size::Within(1), limits, true).0;
+        whole.settle(decoded)
+    });
     // The source that failed is the one below.
     source.settle(Ok(()))?;
     match decoded {
@@ -131,6 +149,7 @@ pub(crate) fn has_all_rows(source: &mut Source<'_>, size: u64, limits: &Limits) 
 fn with_note(mut decoded: Decoded, missing: Option<u32>) -> Decoded {
     decoded.notes.push(Note::Rows {
         missing,
+        at_least: missing.unwrap_or(0),
         why: None,
         instead: Instead::Gray,
     });
@@ -398,6 +417,11 @@ struct Scan {
     resolution: Option<Resolution>,
     /// The last byte of the mark of Adobe.
     adobe_transform: Option<u8>,
+    /// Where the file has bytes in front of a marker that do not belong to anything. The decoder
+    /// gets 0xff there, which a JPEG may have in front of each marker.
+    filled: Vec<Range<u64>>,
+    /// Whether such bytes can be a segment whose marker is damaged.
+    may_lack_segment: bool,
 }
 
 /// The size and the kind of the picture.
@@ -438,12 +462,18 @@ impl Scan {
 
     /// Looks at each marker, and between the markers for the next one. `most` is the limit for the
     /// memory. The decoder still checks the picture itself.
-    fn read(&mut self, reader: &mut impl BufRead, until: Until, most: u64) -> Result<()> {
+    fn read(&mut self, reader: &mut (impl BufRead + Seek), until: Until, most: u64) -> Result<()> {
         read_start(reader)?;
         let mut saw_scan = false;
         let mut in_scan = false;
         loop {
-            let (marker, mut length) = next_segment(reader, in_scan)?;
+            let marker = if in_scan {
+                next_matching_byte(reader, |byte| byte == 0xff)?;
+                next_matching_byte(reader, |byte| byte != 0xff)?
+            } else {
+                self.next_marker(reader)?
+            };
+            let mut length = segment_length(reader, marker)?;
             match marker {
                 0x00 | 0xd0..=0xd7 if in_scan => {}
                 0xd9 if saw_scan => return Ok(()),
@@ -501,6 +531,38 @@ impl Scan {
             skip(reader, length.into())?;
         }
     }
+
+    /// Finds the next marker outside of the pixels. Some programs write bytes in front of one that
+    /// do not belong there. libjpeg goes over them, and also over markers that say nothing here:
+    /// TEM, and those of a restart.
+    fn next_marker(&mut self, reader: &mut (impl BufRead + Seek)) -> Result<u8> {
+        let start = reader.stream_position().map_err(|_| cut())?;
+        let mut has_only_zeros = true;
+        let mut is_filling = true;
+        let marker = loop {
+            next_matching_byte(reader, |byte| {
+                has_only_zeros &= matches!(byte, 0 | 0xff);
+                is_filling &= byte == 0xff;
+                byte == 0xff
+            })?;
+            match next_matching_byte(reader, |byte| byte != 0xff)? {
+                0 => is_filling = false,
+                0x01 | 0xd0..=0xd7 => (is_filling, has_only_zeros) = (false, false),
+                marker => break marker,
+            }
+        };
+        if !is_filling {
+            if self.filled.len() == MOST_FILLED {
+                return Err(Error::damaged(
+                    "the JPEG has too many bytes between its markers",
+                ));
+            }
+            let end = reader.stream_position().map_err(|_| cut())? - 1;
+            self.may_lack_segment |= !has_only_zeros && end - start > SHORT + 1;
+            self.filled.push(start..end);
+        }
+        Ok(marker)
+    }
 }
 
 fn is_frame_marker(marker: u8) -> bool {
@@ -514,6 +576,10 @@ fn jfif_resolution(segment: [u8; 12]) -> Option<Resolution> {
     };
     let x = u16::from_be_bytes([x1, x2]);
     let y = u16::from_be_bytes([y1, y2]);
+    // Programs that know no resolution write this, some of them with a unit.
+    if (x, y) == (1, 1) {
+        return None;
+    }
     Resolution::with_unit(x.into(), y.into(), u16::from(unit) + 1)
 }
 
@@ -547,13 +613,16 @@ fn read_start(reader: &mut impl BufRead) -> Result<()> {
     Ok(())
 }
 
-fn next_matching_byte(reader: &mut impl BufRead, matches: impl Fn(u8) -> bool) -> Result<u8> {
+fn next_matching_byte(
+    reader: &mut impl BufRead,
+    mut matches: impl FnMut(u8) -> bool,
+) -> Result<u8> {
     loop {
         let bytes = reader.fill_buf().map_err(|_| cut())?;
         if bytes.is_empty() {
             return Err(cut());
         }
-        if let Some(index) = bytes.iter().copied().position(&matches) {
+        if let Some(index) = bytes.iter().copied().position(&mut matches) {
             let byte = bytes[index];
             reader.consume(index + 1);
             return Ok(byte);
@@ -563,22 +632,15 @@ fn next_matching_byte(reader: &mut impl BufRead, matches: impl Fn(u8) -> bool) -
     }
 }
 
-fn next_segment(reader: &mut impl BufRead, in_scan: bool) -> Result<(u8, u16)> {
-    if in_scan {
-        next_matching_byte(reader, |byte| byte == 0xff)?;
-    } else if read_exact(reader)? != [0xff] {
-        return Err(Error::damaged("a marker of the JPEG is missing"));
-    }
-    let marker = next_matching_byte(reader, |byte| byte != 0xff)?;
+/// The length of what comes behind a marker.
+fn segment_length(reader: &mut impl BufRead, marker: u8) -> Result<u16> {
     // Byte stuffing, TEM, restart markers, SOI and EOI carry no payload.
-    let length = if matches!(marker, 0x00 | 0x01 | 0xd0..=0xd9) {
-        0
-    } else {
-        u16::from_be_bytes(read_exact(reader)?)
-            .checked_sub(2)
-            .ok_or_else(|| Error::damaged("a segment of the JPEG has no length"))?
-    };
-    Ok((marker, length))
+    if matches!(marker, 0x00 | 0x01 | 0xd0..=0xd9) {
+        return Ok(0);
+    }
+    u16::from_be_bytes(read_exact(reader)?)
+        .checked_sub(2)
+        .ok_or_else(|| Error::damaged("a segment of the JPEG has no length"))
 }
 
 #[cfg(test)]
@@ -662,8 +724,8 @@ mod tests {
         );
         for wrong in [
             &bytes[..bytes.len() - 3],
-            // The restart is not in a scan.
-            &[0xff, 0xd8, 0xff, 0xd0, 0xff, 0xda, 0, 2, 0xff, 0xd9],
+            // A second beginning.
+            &[0xff, 0xd8, 0xff, 0xd8, 0xff, 0xda, 0, 2, 0xff, 0xd9],
         ] {
             assert!(matches!(scan(wrong), Err(Error::Damaged { .. })));
         }

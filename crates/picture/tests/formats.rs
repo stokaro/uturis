@@ -519,10 +519,25 @@ fn the_head_names_the_resolution() {
 
     // A turned picture has the numbers of its stored pixels.
     let jfif = b"JFIF\0\x01\x02\x01\x01\x2c\0\x96\0\0";
-    let turned = common::with_segment(without_jfif, 0xe1, &[b"Exif\0\0", &exif[..]].concat());
+    let turned = common::with_segment(
+        without_jfif.clone(),
+        0xe1,
+        &[b"Exif\0\0", &exif[..]].concat(),
+    );
     let turned = info(&common::with_segment(turned, 0xe0, jfif));
     near(turned.resolution, 300.0, 150.0);
     near(turned.upright_resolution(), 150.0, 300.0);
+
+    // Some programs write 1 x 1 with a unit when they know no resolution.
+    for unit in 0..=2 {
+        let jfif = [b"JFIF\0\x01\x02", &[unit, 0, 1, 0, 1, 0, 0][..]].concat();
+        let alone = common::with_segment(without_jfif.clone(), 0xe0, &jfif);
+        assert_eq!(info(&alone).resolution, None, "{unit}");
+        let both = [b"Exif\0\0", &exif[..]].concat();
+        let both = common::with_segment(without_jfif.clone(), 0xe1, &both);
+        let both = info(&common::with_segment(both, 0xe0, &jfif));
+        near(both.resolution, 240.0, 240.0);
+    }
 }
 
 #[test]
