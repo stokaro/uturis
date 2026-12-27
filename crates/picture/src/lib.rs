@@ -207,8 +207,9 @@
 //! | [`NotShown::Movement`] | an animation, or `@keyframes`. The result is what the file shows without it |
 //! | [`NotShown::Html`] | HTML inside of a drawing. Its words are in [`Drawing::text`] |
 //!
-//! Nested rules, unsupported text decorations, small capitals, text orientation and the CSS
-//! property `all` also have a note. A drawing with both context paint and a linked fill or stroke
+//! Nested rules, small capitals, `all`, `font-variant-caps`, `text-orientation`, `text-decoration-line`,
+//! `text-decoration-color`, `text-decoration-style` and `text-decoration-thickness` also have a note.
+//! A drawing with both context paint and a linked fill or stroke
 //! exceeds the work limit because a marker can copy the paint of every shape that uses it.
 //!
 //! Other properties and attributes have no note. Most of them change nothing that a picture shows
