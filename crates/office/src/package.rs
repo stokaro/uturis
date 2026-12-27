@@ -1,5 +1,6 @@
 //! The application supplies the archive engine. A reader never opens a path from
 //! an entry. Use the same entry index for listing and reading.
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use uturis_base::Stop;
 
@@ -68,6 +69,8 @@ fn normalized(name: &str) -> Result<String> {
 pub struct Package<'a> {
     parts: &'a dyn Parts,
     entries: Vec<Entry>,
+    sizes: Vec<Cell<Option<u64>>>,
+    remaining: Cell<u64>,
     index: BTreeMap<String, usize>,
     budget: Budget,
     stop: &'a Stop,
@@ -97,6 +100,8 @@ impl<'a> Package<'a> {
         }
         Ok(Self {
             parts,
+            sizes: entries.iter().map(|e| Cell::new(e.size)).collect(),
+            remaining: Cell::new(budget.total - total),
             entries,
             index,
             budget,
@@ -113,13 +118,14 @@ impl<'a> Package<'a> {
             .ok_or(Failure::Missing)
     }
     pub fn size(&self, name: &str) -> Option<u64> {
-        self.entries[self.find(name).ok()?].size
+        self.sizes[self.find(name).ok()?].get()
     }
     pub fn read(&self, name: &str, most: u64) -> Result<Vec<u8>> {
         check(self.stop)?;
         let id = self.find(name)?;
         let most = most.min(self.budget.part).min(self.budget.total);
-        let expected = self.entries[id].size;
+        let expected = self.sizes[id].get();
+        let most = most.min(expected.unwrap_or(self.remaining.get()));
         if expected.is_some_and(|s| s > most) {
             return Err(Failure::TooLarge);
         }
@@ -131,6 +137,15 @@ impl<'a> Package<'a> {
         }
         if expected.is_some_and(|n| n != len) {
             return Err(Failure::Damaged);
+        }
+        if expected.is_none() {
+            self.remaining.set(
+                self.remaining
+                    .get()
+                    .checked_sub(len)
+                    .ok_or(Failure::TooLarge)?,
+            );
+            self.sizes[id].set(Some(len));
         }
         Ok(bytes)
     }

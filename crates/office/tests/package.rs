@@ -70,3 +70,21 @@ fn writes_only_bounded_new_copies() {
         Err(Failure::Duplicate(_))
     ));
 }
+#[test]
+fn unknown_sizes_count_once() {
+    let stop = Stop::new();
+    let parts = Example(&["one", "private", "two"]);
+    let package = Package::open(
+        &parts,
+        Budget {
+            total: 7,
+            ..Default::default()
+        },
+        &stop,
+    )
+    .unwrap();
+    for _ in 0..2 {
+        assert_eq!(package.read("one", 7).unwrap(), b"text");
+    }
+    assert_eq!(package.read("two", 7), Err(Failure::TooLarge));
+}
