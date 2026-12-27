@@ -38,8 +38,11 @@ fn measure_one_picture() {
     if variable("UTURIS_LIMITS") == "none" {
         limits = Limits::none();
     }
-    // This sets the highest value back to the present one.
-    std::fs::write("/proc/self/clear_refs", "5").unwrap();
+    // A read-only /proc can prevent the reset. This fresh process then counts
+    // earlier peaks too, which only makes the upper bound stricter.
+    if let Err(error) = std::fs::write("/proc/self/clear_refs", "5") {
+        assert_eq!(error.kind(), std::io::ErrorKind::ReadOnlyFilesystem);
+    }
     let before = status("VmRSS");
     let picture = decode_with(&bytes, &request, &limits).unwrap();
     let peak = status("VmHWM").saturating_sub(before);

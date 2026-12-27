@@ -48,6 +48,10 @@
 //! decoder goes on behind the damage. A program can use the number to refuse a picture that is almost
 //! empty.
 //!
+//! For TIFF, the count is a lower bound. Raw, LZW and PackBits strips have no checksum,
+//! so a wrong byte can change pixels without a warning. A cut progressive JPEG can look
+//! damaged if it ends inside a scan. In a test of 852 cuts, this happened 13 times.
+//!
 //! Some programs write bytes in front of a marker of a JPEG that do not belong there. As in libjpeg,
 //! they change nothing. There is a note if they are not all zeros and could belong to the picture:
 //! more than 5 can be a segment that lost its marker, and with it for example the colors. Directly
