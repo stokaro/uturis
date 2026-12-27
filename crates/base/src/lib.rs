@@ -29,3 +29,10 @@ pub use not_shown::{Gap, Instead, NotShown};
 pub use picture::{Picture, Pixels};
 pub use source::Source;
 pub use stop::{Stop, StopReason};
+
+/// Bounded access to one named part, shared by book and office readers.
+/// The caller provides the package, and names never denote local files.
+pub trait PartReader {
+    /// Return at most `most` bytes. Check `stop` during decompression.
+    fn entry(&mut self, name: &str, most: usize, stop: &Stop) -> Result<Vec<u8>>;
+}

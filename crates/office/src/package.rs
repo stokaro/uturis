@@ -1,26 +1,18 @@
-//! The application supplies the archive engine. A reader never opens a path from
-//! an entry. Use the same entry index for listing and reading.
+//! An application supplies the archive engine. A reader never opens a path from
+//! an entry. Each entry has an opaque number chosen by the adapter.
 use std::cell::Cell;
-use std::collections::BTreeMap;
-use uturis_base::Stop;
+use std::collections::{BTreeMap, BTreeSet};
+pub use uturis_base::{Error as Failure, Result};
+use uturis_base::{LimitKind, Stop};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Failure {
-    Password,
-    Damaged,
-    Duplicate(String),
-    TooLarge,
-    TooMany,
-    Stopped,
-    OutOfTime,
-    Missing,
-}
-pub type Result<T> = std::result::Result<T, Failure>;
-
+/// Limits on the directory and uncompressed bytes.
 #[derive(Debug, Clone, Copy)]
 pub struct Budget {
+    /// Maximum number of file entries, including rejected names.
     pub entries: usize,
+    /// Maximum size of one requested part.
     pub part: u64,
+    /// Maximum total for distinct parts and failed attempts.
     pub total: u64,
 }
 impl Default for Budget {
@@ -33,121 +25,172 @@ impl Default for Budget {
     }
 }
 
+/// A file in the directory.
 #[derive(Clone, Debug)]
 pub struct Entry {
+    /// Adapter-specific number passed back to [Parts::read].
+    pub id: usize,
+    /// Name inside the package, including any directories.
     pub name: String,
+    /// Uncompressed size, if known.
     pub size: Option<u64>,
 }
 
 /// Return file entries only. Enforce the budget while listing and while
 /// decompressing, even when the size in the directory is wrong.
 pub trait Parts {
+    /// Stop at the directory limit. Large unused files are allowed.
     fn list(&self, budget: Budget, stop: &Stop) -> Result<Vec<Entry>>;
-    fn read(&self, index: usize, most: u64, stop: &Stop) -> Result<Vec<u8>>;
+    /// Read by adapter id. Stop before producing more than `most` bytes.
+    fn read(&self, id: usize, most: u64, stop: &Stop) -> Result<Vec<u8>>;
 }
 
 /// Build a new in-memory package. The original input is never a destination.
 pub trait Writer {
+    /// Write the normalized names and bytes within the given limits.
     fn build(&self, parts: &[(&str, &[u8])], budget: Budget, stop: &Stop) -> Result<Vec<u8>>;
 }
 
-fn check(stop: &Stop) -> Result<()> {
-    stop.check().map_err(|why| match why {
-        uturis_base::Error::OutOfTime => Failure::OutOfTime,
-        _ => Failure::Stopped,
-    })
+fn limit(most: u64, needed: Option<u64>) -> Failure {
+    Failure::Limit {
+        kind: LimitKind::WorkBytes,
+        most,
+        needed,
+    }
+}
+
+fn check_count(count: usize, budget: Budget) -> Result<()> {
+    if count > budget.entries {
+        return Err(Failure::Limit {
+            kind: LimitKind::Objects,
+            most: budget.entries as u64,
+            needed: Some(count as u64),
+        });
+    }
+    Ok(())
 }
 
 fn normalized(name: &str) -> Result<String> {
     let path = name.replace('\\', "/");
     if path.contains(['\0', ':']) || path.split('/').any(|part| matches!(part, "" | "." | "..")) {
-        return Err(Failure::Damaged);
+        return Err(Failure::damaged("invalid package part name"));
     }
     Ok(path)
 }
 
+/// Directory entries that cannot be read by name.
+#[derive(Default, Debug, Clone, Copy)]
+pub struct Skipped {
+    /// Number of invalid paths.
+    pub invalid: usize,
+    /// Number of distinct names shared by two or more entries.
+    pub duplicate: usize,
+}
+
+/// A single-threaded view. The adapter may use a local reader or cache.
+/// Open a separate view per thread. Each has its own budget.
 pub struct Package<'a> {
     parts: &'a dyn Parts,
     entries: Vec<Entry>,
     sizes: Vec<Cell<Option<u64>>>,
     remaining: Cell<u64>,
-    index: BTreeMap<String, usize>,
+    index: BTreeMap<String, Option<usize>>,
     budget: Budget,
-    stop: &'a Stop,
+    skipped: Skipped,
 }
 
 impl<'a> Package<'a> {
-    pub fn open(parts: &'a dyn Parts, budget: Budget, stop: &'a Stop) -> Result<Self> {
-        check(stop)?;
+    /// List without reserving space for unused parts. Inspect [Self::skipped]
+    /// to report omitted directory entries.
+    pub fn open(parts: &'a dyn Parts, budget: Budget, stop: &Stop) -> Result<Self> {
+        stop.check()?;
         let mut entries = parts.list(budget, stop)?;
-        check(stop)?;
-        if entries.len() > budget.entries {
-            return Err(Failure::TooMany);
-        }
+        stop.check()?;
+        check_count(entries.len(), budget)?;
         let mut index = BTreeMap::new();
-        let mut total = 0u64;
+        let mut skipped = Skipped::default();
         for (i, entry) in entries.iter_mut().enumerate() {
-            check(stop)?;
-            entry.name = normalized(&entry.name)?;
-            if index.insert(entry.name.to_ascii_lowercase(), i).is_some() {
-                return Err(Failure::Duplicate(entry.name.clone()));
-            }
-            let size = entry.size.unwrap_or_default();
-            total = total.checked_add(size).ok_or(Failure::TooLarge)?;
-            if size > budget.part || total > budget.total {
-                return Err(Failure::TooLarge);
+            stop.check()?;
+            let Ok(name) = normalized(&entry.name) else {
+                skipped.invalid += 1;
+                continue;
+            };
+            entry.name = name;
+            let position = index.entry(entry.name.clone()).or_insert(Some(i));
+            if position.is_some_and(|first| first != i) {
+                *position = None;
+                skipped.duplicate += 1;
             }
         }
         Ok(Self {
             parts,
-            sizes: entries.iter().map(|e| Cell::new(e.size)).collect(),
-            remaining: Cell::new(budget.total - total),
+            sizes: entries.iter().map(|_| Cell::new(None)).collect(),
+            remaining: Cell::new(budget.total),
             entries,
             index,
             budget,
-            stop,
+            skipped,
         })
     }
+    /// Counts of names omitted from [Self::names].
+    pub fn skipped(&self) -> Skipped {
+        self.skipped
+    }
+    /// Unique readable names in their original order, with forward slashes.
     pub fn names(&self) -> Vec<String> {
-        self.entries.iter().map(|e| e.name.clone()).collect()
+        self.entries
+            .iter()
+            .enumerate()
+            .filter(|(i, e)| self.index.get(&e.name) == Some(&Some(*i)))
+            .map(|(_, e)| e.name.clone())
+            .collect()
     }
     fn find(&self, name: &str) -> Result<usize> {
         self.index
-            .get(&normalized(name)?.to_ascii_lowercase())
-            .copied()
-            .ok_or(Failure::Missing)
+            .get(&normalized(name)?)
+            .ok_or(Failure::MissingPart)?
+            .ok_or(Failure::DuplicatePart)
     }
+    /// Observed or listed size of a unique part, if known.
     pub fn size(&self, name: &str) -> Option<u64> {
-        self.sizes[self.find(name).ok()?].get()
+        let i = self.find(name).ok()?;
+        self.sizes[i].get().or(self.entries[i].size)
     }
-    pub fn read(&self, name: &str, most: u64) -> Result<Vec<u8>> {
-        check(self.stop)?;
-        let id = self.find(name)?;
-        let most = most.min(self.budget.part).min(self.budget.total);
-        let expected = self.sizes[id].get();
-        let most = most.min(expected.unwrap_or(self.remaining.get()));
-        if expected.is_some_and(|s| s > most) {
-            return Err(Failure::TooLarge);
+    /// Read one case-sensitive name. Charge a successful part once. On an
+    /// error the adapter cannot say how far it got, so keep its reservation.
+    pub fn read(&self, name: &str, most: u64, stop: &Stop) -> Result<Vec<u8>> {
+        stop.check()?;
+        let i = self.find(name)?;
+        let entry = &self.entries[i];
+        let paid = self.sizes[i].get();
+        let expected = paid.or(entry.size);
+        let available = self.remaining.get();
+        let most = most.min(self.budget.part).min(paid.unwrap_or(available));
+        if expected.is_some_and(|size| size > most) {
+            return Err(limit(most, expected));
         }
-        let bytes = self.parts.read(id, most, self.stop)?;
-        check(self.stop)?;
-        let len = bytes.len() as u64;
-        if len > most {
-            return Err(Failure::TooLarge);
+        let reserved = expected.unwrap_or(most);
+        let result = self.parts.read(entry.id, reserved, stop);
+        let checked = stop.check().and(result).and_then(|bytes| {
+            let len = bytes.len() as u64;
+            if len > reserved {
+                return Err(limit(reserved, Some(len)));
+            }
+            if expected.is_some_and(|size| size != len) {
+                return Err(Failure::damaged("incorrect package part size"));
+            }
+            Ok(bytes)
+        });
+        match &checked {
+            Ok(bytes) if paid.is_none() => {
+                let len = bytes.len() as u64;
+                self.remaining.set(available - len);
+                self.sizes[i].set(Some(len));
+            }
+            Err(_) => self.remaining.set(available.saturating_sub(reserved)),
+            _ => {}
         }
-        if expected.is_some_and(|n| n != len) {
-            return Err(Failure::Damaged);
-        }
-        if expected.is_none() {
-            self.remaining.set(
-                self.remaining
-                    .get()
-                    .checked_sub(len)
-                    .ok_or(Failure::TooLarge)?,
-            );
-            self.sizes[id].set(Some(len));
-        }
-        Ok(bytes)
+        checked
     }
 }
 
@@ -158,27 +201,42 @@ pub fn build(
     budget: Budget,
     stop: &Stop,
 ) -> Result<Vec<u8>> {
-    check(stop)?;
-    if parts.len() > budget.entries {
-        return Err(Failure::TooMany);
-    }
-    let mut seen = std::collections::BTreeSet::new();
+    stop.check()?;
+    check_count(parts.len(), budget)?;
+    let mut names = Vec::with_capacity(parts.len());
     let mut total = 0u64;
     for &(name, bytes) in parts {
-        check(stop)?;
-        if !seen.insert(normalized(name)?.to_ascii_lowercase()) {
-            return Err(Failure::Duplicate(name.into()));
-        }
+        stop.check()?;
+        names.push(normalized(name)?);
         let size = bytes.len() as u64;
-        total = total.checked_add(size).ok_or(Failure::TooLarge)?;
-        if size > budget.part || total > budget.total {
-            return Err(Failure::TooLarge);
+        if size > budget.part {
+            return Err(limit(budget.part, Some(size)));
+        }
+        total = total
+            .checked_add(size)
+            .ok_or_else(|| limit(budget.total, None))?;
+        if total > budget.total {
+            return Err(limit(budget.total, Some(total)));
         }
     }
-    let bytes = writer.build(parts, budget, stop)?;
-    check(stop)?;
+    let mut seen = BTreeSet::new();
+    let mut clean = Vec::with_capacity(parts.len());
+    for (name, (_, bytes)) in names.iter().zip(parts) {
+        if !seen.insert(name) {
+            return Err(Failure::DuplicatePart);
+        }
+        clean.push((name.as_str(), *bytes));
+    }
+    let bytes = writer.build(&clean, budget, stop)?;
+    stop.check()?;
     if bytes.len() as u64 > budget.total {
-        return Err(Failure::TooLarge);
+        return Err(limit(budget.total, Some(bytes.len() as u64)));
     }
     Ok(bytes)
+}
+
+impl uturis_base::PartReader for Package<'_> {
+    fn entry(&mut self, name: &str, most: usize, stop: &Stop) -> Result<Vec<u8>> {
+        self.read(name, most as u64, stop)
+    }
 }

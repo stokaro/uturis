@@ -11,7 +11,9 @@ impl package::Parts for Directory {
         Ok(self
             .0
             .iter()
-            .map(|(name, data)| package::Entry {
+            .enumerate()
+            .map(|(id, (name, data))| package::Entry {
+                id,
                 name: name.clone(),
                 size: Some(data.len() as u64),
             })
@@ -20,7 +22,11 @@ impl package::Parts for Directory {
     fn read(&self, i: usize, most: u64, _: &Stop) -> package::Result<Vec<u8>> {
         let data = &self.0[i].1;
         if data.len() as u64 > most {
-            return Err(package::Failure::TooLarge);
+            return Err(package::Failure::Limit {
+                kind: uturis_base::LimitKind::WorkBytes,
+                most,
+                needed: Some(data.len() as u64),
+            });
         }
         Ok(data.clone())
     }
@@ -86,12 +92,13 @@ fn a_locked_part_is_not_an_absent_part() {
     impl package::Parts for Locked {
         fn list(&self, _: package::Budget, _: &Stop) -> package::Result<Vec<package::Entry>> {
             Ok(vec![package::Entry {
+                id: 0,
                 name: "[Content_Types].xml".into(),
                 size: None,
             }])
         }
         fn read(&self, _: usize, _: u64, _: &Stop) -> package::Result<Vec<u8>> {
-            Err(package::Failure::Password)
+            Err(package::Failure::PasswordNeeded)
         }
     }
     let stop = Stop::new();
@@ -101,6 +108,6 @@ fn a_locked_part_is_not_an_absent_part() {
         .with_parts(&parts);
     assert!(matches!(
         recognize(input),
-        Err(Error::Package(package::Failure::Password))
+        Err(Error::Package(package::Failure::PasswordNeeded))
     ));
 }

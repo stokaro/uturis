@@ -31,3 +31,5 @@ This list has all code in the repository that comes from another project, with t
 | vendor/deckcraft-fonts, deckcraft-text, deckcraft-render | storytold/deckcraft, crates/fonts, text and render | d188f9f875820488b7f6bf67b1f32e23b11fd184 | MIT OR Apache-2.0 | Local last-font and direct dependencies on craft-font-catalog and craft-text |
 | vendor/wordcraft-pdf | storytold/wordcraft, crates/pdf | 500d00048df5347924bb2d1c4c3221568e957bfc | MIT OR Apache-2.0 | Local craft-pdf |
 | crates/office/LICENSE-IJG | jpeg-encoder 0.7.1 | crates.io release | IJG | License notice only |
+
+- HEIC. The three invented pictures in crates/picture/tests/heic come from stokaro/depaper, 020355f2c62be8fab8542db975f6794226a52b74, crates/test-documents/files (MIT). The conversion follows crates/processing/src/job/picture_file.rs there. The optional decoder uses craft-heif from storytold/craft-libs c09cc994ba803972cbf7ae7f0c911035a6f43ce4 and heic-rs 0.1.4 (MIT OR Apache-2.0). See [its notice](crates/picture/HEIC-NOTICE).

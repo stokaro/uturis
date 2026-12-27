@@ -4,12 +4,14 @@ use std::cell::RefCell;
 
 pub struct Package<'a> {
     parts: &'a crate::package::Package<'a>,
+    stop: &'a uturis_base::Stop,
     failure: &'a RefCell<Option<Failure>>,
 }
 impl<'a> Package<'a> {
     pub fn open(file: crate::Input<'a>) -> Option<Self> {
         Some(Self {
             parts: file.package?,
+            stop: file.stop,
             failure: file.failure?,
         })
     }
@@ -23,9 +25,9 @@ impl<'a> Package<'a> {
         if self.failure.borrow().is_some() {
             return None;
         }
-        match self.parts.read(name, most) {
+        match self.parts.read(name, most, self.stop) {
             Ok(bytes) => Some(bytes),
-            Err(Failure::Missing) => None,
+            Err(Failure::MissingPart) => None,
             Err(error) => {
                 self.failure.replace(Some(error));
                 None

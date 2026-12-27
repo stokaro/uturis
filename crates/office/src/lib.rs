@@ -289,7 +289,7 @@ pub struct HeaderLine {
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("package error: {0:?}")]
+    #[error(transparent)]
     Package(package::Failure),
     #[error(transparent)]
     Limit(#[from] uturis_base::Error),
