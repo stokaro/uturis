@@ -47,7 +47,12 @@ pub fn read(file: crate::Input<'_>, kind: Kind) -> Option<Source> {
     };
     let mut left = MOST_BYTES;
     let mut words = Words::new(kind);
-    let mut is_compared = true;
+    // A name shared by two entries is absent from the unique names below.
+    let mut is_compared = !file.package.is_some_and(|parts| {
+        parts
+            .duplicates()
+            .any(|name| has_words(name) || is_at_the_edge(name, kind))
+    });
     let mut damaged = 0;
     for name in package.names() {
         let has_words = has_words(&name);

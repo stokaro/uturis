@@ -227,9 +227,18 @@ fn a_duplicate_part_excluded_from_comparison_is_reported() {
     let stop = Stop::new();
     let mut directory = Directory(office::docx().parts);
     let bytes = office::pack(&directory.0);
+    for _ in 0..2 {
+        directory.0.push(("word/media/x.png".into(), Vec::new()));
+    }
+    let parts = package::Package::open(&directory, package::Budget::default(), &stop).unwrap();
+    let input = Input::new(&bytes, &Limits::default(), &stop)
+        .unwrap()
+        .with_parts(&parts);
+    let result = convert(input, Kind::Docx).unwrap();
+    assert!(!result.missing.contains(&Missing::NotCompared));
     directory.0.push(("word/document.xml".into(), Vec::new()));
     let parts = package::Package::open(&directory, package::Budget::default(), &stop).unwrap();
-    assert_eq!(parts.skipped().duplicate, 1);
+    assert_eq!(parts.skipped().duplicate, 2);
     let input = Input::new(&bytes, &Limits::default(), &stop)
         .unwrap()
         .with_parts(&parts);

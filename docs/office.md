@@ -18,8 +18,9 @@ layout or export cannot be interrupted.
 
 ## Damaged parts and resource limits
 
-If the converter can still produce pages, a damaged optional package part
-sets `Missing::NotCompared`. Other parts can still be read. A password,
+If the converter can still produce pages, a damaged part needed to compare
+words sets `Missing::NotCompared`. Damage to an unrelated image does not
+prevent the comparison. Other parts can still be read. A password,
 cancellation, timeout or exceeded budget stops conversion. An unreadable
 required part can leave the converter without a document.
 

@@ -156,6 +156,13 @@ impl<'a> Package<'a> {
         Ok(())
     }
 
+    pub(crate) fn duplicates(&self) -> impl Iterator<Item = &str> {
+        self.index
+            .iter()
+            .filter(|(_, position)| position.is_none())
+            .map(|(name, _)| name.as_str())
+    }
+
     /// Counts of names omitted from [Self::names].
     pub fn skipped(&self) -> Skipped {
         self.skipped
