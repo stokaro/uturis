@@ -894,3 +894,33 @@ fn a_strip_that_names_4_gigabytes_has_the_bytes_that_are_there() {
     let error = read(&file(5_000, 8_000, &entries, &[0x55; 40])).unwrap_err();
     assert!(matches!(error, Error::Damaged { .. }), "{error:?}");
 }
+
+#[test]
+fn missing_sample_format_means_unsigned_even_for_32_bit_rgb() {
+    for format in [None, Some(1), Some(3)] {
+        let mut tags = vec![(258, 32), (262, 2), (277, 3)];
+        if let Some(value) = format {
+            tags.push((339, value));
+        }
+        let value = if format == Some(3) {
+            0.5_f32.to_bits()
+        } else {
+            0x80000000
+        };
+        let bytes = file(1, 1, &tags, &value.to_le_bytes().repeat(3));
+        let bytes = with_numbers(bytes, 258, &[32; 3]);
+        let bytes = match format {
+            Some(value) => with_numbers(bytes, 339, &[value as u16; 3]),
+            None => bytes,
+        };
+        let result = read(&bytes);
+        if format == Some(3) {
+            assert!(result.is_ok(), "{result:?}");
+        } else {
+            assert!(
+                matches!(result, Err(Error::NotSupported { .. })),
+                "{result:?}"
+            );
+        }
+    }
+}
