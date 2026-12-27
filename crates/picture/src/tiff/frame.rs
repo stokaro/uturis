@@ -13,8 +13,11 @@ use std::io::{self, BufRead, BufReader, Cursor, ErrorKind, Read, Seek, SeekFrom}
 use std::rc::Rc;
 
 use flate2::read::ZlibDecoder;
+#[cfg(feature = "tiff-lzma")]
 use lzma_rust2::XzReader;
+#[cfg(feature = "tiff-zstd")]
 use ruzstd::decoding::StreamingDecoder;
+#[cfg(feature = "tiff-zstd")]
 use ruzstd::decoding::errors::FrameDecoderError;
 use tiff::tags::{PhotometricInterpretation, Tag};
 use uturis_base::{Error, LimitKind, Limits, Result, Source, Stop};
@@ -31,6 +34,7 @@ const MOST_VALUES: u64 = 64 << 20;
 const PLACE_BYTES: u64 = 64;
 /// What a decoder may keep to repeat it. Zstandard needs this much at its highest level, and LZMA
 /// half of it.
+#[cfg(any(feature = "tiff-lzma", feature = "tiff-zstd"))]
 const WINDOW: u64 = 128 << 20;
 /// Four colors and some more, such as the transparency. A row of pixels has to fit into the memory.
 const MOST_SAMPLES: u64 = 8;
@@ -360,6 +364,10 @@ impl<'a, 's: 'a> FrameFile<'a, 's> {
     }
 
     fn open(&self, part: &Part) -> io::Result<Box<dyn Read + 'a>> {
+        #[cfg_attr(
+            not(any(feature = "tiff-lzma", feature = "tiff-zstd")),
+            allow(unused_variables, reason = "only these two decoders ask for `most`")
+        )]
         let PixelForm {
             packing,
             is_reversed,
@@ -403,11 +411,13 @@ impl<'a, 's: 'a> FrameFile<'a, 's> {
                 whole: part.whole,
                 named: part.named,
             }),
+            #[cfg(feature = "tiff-lzma")]
             Packing::Lzma => {
                 let most = most.min(WINDOW);
                 let reader = XzReader::new_mem_limit(packed, false, (most >> 10) as u32);
                 Box::new(Lzma { reader, most })
             }
+            #[cfg(feature = "tiff-zstd")]
             Packing::Zstandard => {
                 let most = most.min(WINDOW);
                 let decoder = StreamingDecoder::new_with_max_window_size(packed, most);
@@ -418,6 +428,10 @@ impl<'a, 's: 'a> FrameFile<'a, 's> {
                     error => io::Error::other(error.to_string()),
                 })?)
             }
+            #[cfg(not(feature = "tiff-lzma"))]
+            Packing::Lzma => return Err(not_built("LZMA")),
+            #[cfg(not(feature = "tiff-zstd"))]
+            Packing::Zstandard => return Err(not_built("Zstandard")),
             // Some of them are read in very small pieces.
             Packing::Other => Box::new(BufReader::new(packed)),
         };
@@ -431,6 +445,14 @@ impl<'a, 's: 'a> FrameFile<'a, 's> {
             None => pixels,
         })
     }
+}
+
+/// The program is built without the feature for this compression.
+#[cfg(not(all(feature = "tiff-lzma", feature = "tiff-zstd")))]
+fn not_built(name: &str) -> io::Error {
+    carry(Error::not_supported(format!(
+        "a TIFF with the compression {name} in this build"
+    )))
 }
 
 /// Puts an error into one that a decoder hands on. [`carried`] takes it out again.
@@ -692,11 +714,13 @@ impl Read for Sums<'_> {
 }
 
 /// Says when a file needs more memory than the caller allows. It is not damaged then.
+#[cfg(feature = "tiff-lzma")]
 struct Lzma<R: Read> {
     reader: XzReader<R>,
     most: u64,
 }
 
+#[cfg(feature = "tiff-lzma")]
 impl<R: Read> Read for Lzma<R> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         self.reader

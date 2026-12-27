@@ -6,9 +6,11 @@ use std::process::{Command, ExitCode};
 const USAGE: &str = "\
 Usage: cargo xtask <command>
 
-  check                Run formatting, Clippy, the tests and `cargo deny check`
-  check --no-licenses  The same without `cargo deny check`. CI runs that once and
-                       not on each system, because deny.toml names all of them.
+  check                Run formatting, Clippy, the tests, the builds of `features`
+                       and `cargo deny check`
+  check --no-licenses  The same without the last two. CI runs them once and not on
+                       each system.
+  features             Test the crates without each of their features
 
 `cargo deny` is a program of its own: cargo install --locked cargo-deny@0.22.2";
 
@@ -18,8 +20,9 @@ fn main() -> ExitCode {
     let arguments: Vec<_> = std::env::args().skip(1).collect();
     let arguments: Vec<_> = arguments.iter().map(String::as_str).collect();
     let result = match arguments.as_slice() {
-        ["check"] => code().and_then(|()| licenses()),
+        ["check"] => code().and_then(|()| features()).and_then(|()| licenses()),
         ["check", "--no-licenses"] => code(),
+        ["features"] => features(),
         ["help" | "--help" | "-h"] => {
             println!("{USAGE}");
             Ok(())
@@ -42,6 +45,16 @@ fn code() -> Result<()> {
     cargo("fmt --all -- --check")?;
     cargo("clippy --workspace --all-targets --locked -- -D warnings")?;
     cargo("test --workspace --locked")
+}
+
+/// A program can leave out the decoders of LZMA and Zstandard, one of them or both.
+fn features() -> Result<()> {
+    for features in ["", " --features tiff-lzma", " --features tiff-zstd"] {
+        let package = format!("--package uturis-picture --locked --no-default-features{features}");
+        cargo(&format!("clippy {package} --all-targets -- -D warnings"))?;
+        cargo(&format!("test {package} --test tiff"))?;
+    }
+    Ok(())
 }
 
 fn licenses() -> Result<()> {

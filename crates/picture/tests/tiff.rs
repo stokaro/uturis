@@ -55,6 +55,39 @@ fn gray(picture: Picture) -> Vec<u8> {
     }
 }
 
+/// The files with these compressions.
+const LZMA: [&str; 2] = ["colors-lzma", "gray-lzma-tiles"];
+const ZSTANDARD: [&str; 4] = [
+    "colors-planes-tiles",
+    "colors-zstd",
+    "gray-zstd-tiles",
+    "lines-zstd-reversed",
+];
+
+/// Whether the crate is built with the decoder for this file.
+fn is_built(name: &str) -> bool {
+    (cfg!(feature = "tiff-lzma") || !LZMA.contains(&name))
+        && (cfg!(feature = "tiff-zstd") || !ZSTANDARD.contains(&name))
+}
+
+/// Without a decoder, the file is not called damaged, and its head can be read.
+#[test]
+fn a_file_whose_decoder_is_left_out_is_not_supported() {
+    for (name, bytes) in SAMPLES.into_iter().flatten() {
+        if is_built(name) {
+            continue;
+        }
+        for request in [Request::full(), Request::full().with_gaps()] {
+            let error = common::decode(bytes, &request).unwrap_err();
+            assert!(
+                matches!(error, Error::NotSupported { .. }),
+                "{name}: {error:?}"
+            );
+        }
+        assert!(common::info(bytes).width > 0, "{name}");
+    }
+}
+
 #[test]
 fn each_kind_of_file_shows_the_same_picture() {
     for (samples, dpi) in SAMPLES
@@ -65,6 +98,9 @@ fn each_kind_of_file_shows_the_same_picture() {
         let plain = read(plain).unwrap();
         assert!(plain.pixels.as_bytes().iter().any(|value| *value != 255));
         for (name, bytes) in samples {
+            if !is_built(name) {
+                continue;
+            }
             let picture = read(bytes).unwrap();
             assert!(picture == plain, "{name}: {picture:?}");
             assert_eq!(picture.not_shown, [], "{name}");
