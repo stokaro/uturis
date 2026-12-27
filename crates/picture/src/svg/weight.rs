@@ -1,422 +1,266 @@
-//! Counts what it costs to read a drawing, before the library gets it.
+//! Counts what it costs the library to read a plain drawing.
 //!
-//! The library makes a copy of an element for each `use`, and of a mask, a pattern or a marker for
-//! each element that has one. It also copies the values of a style sheet into each element. A copy
-//! can have copies, so a small file can need more than any memory holds.
+//! The library cannot be stopped, and it does not say what it needs. So this has one number for each
+//! of its loops that can be longer than the file. The [decision record] has the table: each loop,
+//! what makes it long, and what limits it.
+//!
+//! [decision record]: https://github.com/stokaro/uturis/blob/main/docs/svg.md
 
-use std::collections::HashMap;
-
-use resvg::usvg::roxmltree::{Document, Node, NodeId};
 use uturis_base::Result;
 
-use super::scan::{DEEPEST, too_deep, too_large, words};
-use super::{MOST_STEPS, numbers, too_long};
+use super::elements::DEEPEST;
+use super::plain::{Child, New, Plain};
+use super::{MOST_STEPS, numbers, too_deep, too_large, too_long};
 
 /// The steps, see [`MOST_STEPS`]. The numbers come from measurements. The library also needs about
-/// 1 KB for an element, and as many bytes as a value has letters. So this limits the memory too.
+/// 1 KB for an element, and up to 8 bytes for a letter. So this limits the memory too.
 const ELEMENT: f64 = 6_000.0;
-const LETTER_OF_A_TEXT: f64 = 10_000.0;
-/// The library puts the letters of one text in order, and the time grows with their square.
-const SQUARE_OF_A_TEXT: f64 = 2.5;
+/// One of a gradient or of a filter. The library reads it again for each form that uses it.
+const SMALL_ELEMENT: f64 = 1_000.0;
+/// For each property, the library looks at all attributes of an element and of its parents.
+const LOOK_AT_AN_ATTRIBUTE: f64 = 100.0;
+/// A value that is inherited is read again for each element.
 const LETTER_OF_A_VALUE: f64 = 10.0;
-/// Each copy of a picture inside of the file is decoded again.
-const LETTER_OF_A_PICTURE: f64 = 0.6;
-/// One of the curves that the library makes of an arc.
+const LETTER_OF_A_PATH: f64 = 10.0;
+/// One of the curves that an arc or a round form becomes.
 const CURVE: f64 = 100.0;
-/// Each rule of a style sheet is compared with each element.
-const COMPARISON: f64 = 50.0;
-
-/// No drawing within the other limits has so many references.
-const MOST_LOOKS: usize = 1_000_000;
-
-/// The longest name of a property is shorter.
-const NAME: usize = 100;
-
-/// An error if the library would need too long to read the file.
-pub fn check(document: &Document, styles: &str) -> Result<()> {
-    let mut names = HashMap::<_, Vec<_>>::new();
-    for node in document.root_element().descendants() {
-        if let Some(name) = node.attribute("id") {
-            names.entry(name).or_default().push(node);
-        }
-    }
-    let mut weights = Weights {
-        names,
-        rules: Rules::of(styles),
-        known: HashMap::new(),
-        looks: 0,
-    };
-    let all = weights.of(document.root_element(), 0)?;
-    let steps = all.steps + weights.rules.count * all.elements * COMPARISON;
-    if steps > MOST_STEPS {
-        return Err(too_long(Some(steps)));
-    }
-    Ok(())
-}
+/// Its form is looked up in the font, and becomes lines.
+const LETTER_OF_A_TEXT: f64 = 10_000.0;
+/// The whole text is put together again for each part with a style of its own.
+const LETTER_FOR_A_SPAN: f64 = 250.0;
+/// The letters of one text are searched one after the other.
+const PAIR_OF_LETTERS: f64 = 2.5;
+/// For each letter on a path, the library goes along the whole path.
+const POINT_FOR_A_LETTER: f64 = 1.0;
+/// Each gradient, pattern, mask, clip path and filter is compared with all that were there before.
+const PAIR_OF_LINKS: f64 = 0.5;
+/// Each step of a filter searches the results of those before it.
+const PAIR_OF_FILTER_STEPS: f64 = 50.0;
 
 /// An element with everything inside of it, and with all copies.
 #[derive(Clone, Copy, Default)]
 struct Weight {
     steps: f64,
-    /// Only with the copies of `use`. Each of them can get a color or a marker from the outside.
+    /// Each of them reads the values again that it inherits.
     elements: f64,
     /// Those of all lines. Each of them can have a marker.
     points: f64,
+    /// The gradients, patterns, masks, clip paths and filters that are used.
+    links: f64,
+    letters: f64,
+    /// The parts of a text between two elements.
+    spans: f64,
 }
 
-/// How many copies of a thing an element needs that names it.
+/// How many copies of a thing an element needs that refers to it.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Spread {
+pub enum Spread {
     /// One, such as a mask.
     Once,
     /// One for each element inside of it, because they inherit the property.
     Elements,
-    /// One for each point of their lines too.
+    /// One for each point of their lines.
     Points,
 }
 
-struct Weights<'a, 'input> {
-    /// Two elements can have the same name. The library takes the first one for a `use`, and the last
-    /// one for the others.
-    names: HashMap<&'a str, Vec<Node<'a, 'input>>>,
-    rules: Rules<'a>,
-    /// `None` while the element is counted. A file that copies itself comes back to it.
-    known: HashMap<NodeId, Option<Weight>>,
-    /// How many elements were looked up by a name.
-    looks: usize,
+impl Spread {
+    pub fn of(property: &str) -> Self {
+        match property {
+            "marker-mid" => Self::Points,
+            "clip-path" | "filter" | "mask" => Self::Once,
+            _ => Self::Elements,
+        }
+    }
 }
 
-impl<'a, 'input> Weights<'a, 'input> {
-    fn of(&mut self, node: Node<'a, 'input>, level: u32) -> Result<Weight> {
+/// An error if the library would need too long to read this drawing. Also removes each reference that
+/// leads back to where it is, because the library follows some of them to its deepest level.
+pub fn check(plain: &mut Plain) -> Result<()> {
+    let mut scale = Scale {
+        elements: &plain.elements,
+        known: vec![Known::New; plain.elements.len()],
+        circles: Vec::new(),
+    };
+    // First what is drawn, in the order of the library. The rest needs only its place in the memory.
+    let mut all = scale.of(0, 0)?;
+    for index in 0..plain.elements.len() {
+        if matches!(scale.known[index], Known::New) {
+            all.steps += scale.of(index, 0)?.steps;
+        }
+    }
+    let circles = scale.circles;
+    if all.steps + all.links.powi(2) * PAIR_OF_LINKS > MOST_STEPS {
+        return Err(too_long(Some(all.steps)));
+    }
+    // What a file means that shows itself inside of itself, nobody knows.
+    plain.not_shown.parts += circles.len() as u32;
+    for (element, target) in circles {
+        plain.elements[element].forget(target);
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum Known {
+    New,
+    /// It is counted at this moment.
+    Open,
+    Done(Weight),
+}
+
+struct Scale<'a> {
+    elements: &'a [New],
+    known: Vec<Known>,
+    /// An element, and the one that it refers to, although it is a part of that.
+    circles: Vec<(usize, usize)>,
+}
+
+/// Whether the library draws it only where something refers to it.
+fn is_store(name: &str) -> bool {
+    matches!(
+        name,
+        "clipPath"
+            | "defs"
+            | "filter"
+            | "linearGradient"
+            | "marker"
+            | "mask"
+            | "pattern"
+            | "radialGradient"
+            | "symbol"
+    )
+}
+
+impl Scale<'_> {
+    /// `level` counts the elements and the references on the way here.
+    fn of(&mut self, index: usize, level: u32) -> Result<Weight> {
         if level > DEEPEST {
             return Err(too_deep());
         }
-        let own = Weight {
-            steps: ELEMENT,
+        self.known[index] = Known::Open;
+        let element = &self.elements[index];
+        let is_small = matches!(element.name, "stop") || element.name.starts_with("fe");
+        let mut weight = Weight {
+            steps: if is_small { SMALL_ELEMENT } else { ELEMENT },
             elements: 1.0,
-            points: 0.0,
+            ..Weight::default()
         };
-        match self.known.get(&node.id()) {
-            Some(Some(weight)) => return Ok(*weight),
-            // The library ends such a circle.
-            Some(None) => return Ok(own),
-            None => {}
+        if matches!(element.name, "circle" | "ellipse" | "rect") {
+            weight.steps += 16.0 * CURVE;
         }
-        self.known.insert(node.id(), None);
-
-        let mut weight = own;
-        let mut wanted = Vec::new();
-        let element = node.tag_name().name();
-        match element {
-            "circle" | "ellipse" | "rect" => weight.steps += 16.0 * CURVE,
-            "text" => {
-                let letters = words(node).chars().count() as f64;
-                weight.steps += letters * LETTER_OF_A_TEXT + letters.powi(2) * SQUARE_OF_A_TEXT;
-            }
-            _ => {}
-        }
-        for attribute in node.attributes() {
-            let (name, value) = (attribute.name(), attribute.value());
-            if name == "href" {
-                weight.steps += value.len() as f64 * LETTER_OF_A_PICTURE;
-                // A gradient can take its colors from another one.
-                if let Some(target) = without_spaces(value).strip_prefix('#') {
-                    let target = target.split(' ').next().unwrap_or_default();
-                    let target = self.of_name(target, level + 1)?;
-                    weight.steps += target.steps;
-                    if element == "use" {
-                        weight.elements += target.elements;
-                        weight.points += target.points;
-                    }
-                }
-                continue;
-            }
-            weight.steps += value.len() as f64 * LETTER_OF_A_VALUE;
-            match name {
-                "d" => {
+        // The values that each element inside can read again.
+        let mut letters = 0;
+        for (name, value) in element.attributes.iter().chain(&element.styles) {
+            match *name {
+                "d" | "path" => {
                     let path = numbers::path(value).ok_or_else(too_large)?;
                     weight.points += path.points;
-                    weight.steps += path.curves * CURVE;
+                    weight.steps += path.curves * CURVE + value.len() as f64 * LETTER_OF_A_PATH;
                 }
                 "points" => {
                     // At most, because a number can begin without a space before it.
                     let starts = value.matches([' ', ',', '\n', '\t', '\r', '-', '+', '.']);
                     weight.points += (starts.count() + 1) as f64 / 2.0;
+                    weight.steps += value.len() as f64 * LETTER_OF_A_PATH;
                 }
-                "style" => wanted.extend(references(value)),
-                _ => wanted.extend(references(value).map(|(_, target)| (spread(name), target))),
+                _ => letters += value.len(),
+            }
+            if *name == "filter" {
+                // Each function in the list becomes a filter.
+                weight.links += value.matches('(').count() as f64;
             }
         }
-        for rule in self.rules.for_element(node) {
-            weight.steps += rule.letters * LETTER_OF_A_VALUE;
-            wanted.extend(&rule.wanted);
+        for child in &element.children {
+            match child {
+                Child::Text(text) => {
+                    weight.letters += text.chars().count() as f64;
+                    weight.spans += 1.0;
+                }
+                Child::Element(child) => {
+                    let is_store = is_store(self.elements[*child].name);
+                    if is_store || matches!(self.known[*child], Known::Done(_)) {
+                        // It is drawn only where another element refers to it.
+                        continue;
+                    }
+                    let child = self.of(*child, level + 1)?;
+                    weight.steps += child.steps;
+                    weight.elements += child.elements;
+                    weight.points += child.points;
+                    weight.links += child.links;
+                    weight.letters += child.letters;
+                    weight.spans += child.spans;
+                }
+            }
         }
-        for child in node.children().filter(Node::is_element) {
-            let child = self.of(child, level + 1)?;
-            weight.steps += child.steps;
-            weight.elements += child.elements;
-            weight.points += child.points;
+        if let Some(copy) = element.copy
+            && let Some(copy) = self.target(index, copy, level)?
+        {
+            weight.steps += copy.steps;
+            weight.elements += copy.elements;
+            weight.points += copy.points;
+            weight.links += copy.links;
         }
-        for (spread, target) in wanted {
+        if element.name == "text" {
+            weight.steps += weight.letters
+                * (LETTER_OF_A_TEXT
+                    + weight.spans * LETTER_FOR_A_SPAN
+                    + weight.letters * PAIR_OF_LETTERS);
+            (weight.letters, weight.spans) = (0.0, 0.0);
+        }
+        if element.name == "filter" {
+            weight.steps += (element.children.len() as f64).powi(2) * PAIR_OF_FILTER_STEPS;
+        }
+        let attributes = (element.attributes.len() + element.styles.len() + 1) as f64;
+        weight.steps += weight.elements
+            * (attributes * LOOK_AT_AN_ATTRIBUTE + letters as f64 * LETTER_OF_A_VALUE);
+        // Something that is used at another place inherits from the elements around it all the same.
+        let mut around = is_store(element.name).then_some(element.parent).flatten();
+        let mut links: Vec<_> = element.links.iter().map(|link| (index, *link)).collect();
+        while let Some(parent) = around {
+            let element = &self.elements[parent];
+            let letters: usize = element
+                .attributes
+                .iter()
+                .map(|(_, value)| value.len())
+                .sum();
+            let attributes = element.attributes.len() as f64;
+            weight.steps += weight.elements
+                * (attributes * LOOK_AT_AN_ATTRIBUTE + letters as f64 * LETTER_OF_A_VALUE);
+            let inherited = element
+                .links
+                .iter()
+                .filter(|(spread, _)| *spread != Spread::Once);
+            links.extend(inherited.map(|link| (parent, *link)));
+            around = element.parent;
+        }
+        for (from, (spread, target)) in links {
+            let Some(target) = self.target(from, target, level)? else {
+                continue;
+            };
             let copies = match spread {
                 Spread::Once => 1.0,
                 Spread::Elements => weight.elements,
-                Spread::Points => weight.elements + weight.points,
+                Spread::Points => weight.points,
             };
-            weight.steps += self.of_name(target, level + 1)?.steps * copies;
+            if element.name == "textPath" {
+                weight.steps += weight.letters * target.points * POINT_FOR_A_LETTER;
+            }
+            weight.steps += target.steps * copies;
+            weight.links += (1.0 + target.links) * copies;
         }
-        self.known.insert(node.id(), Some(weight));
+        self.known[index] = Known::Done(weight);
         Ok(weight)
     }
 
-    /// The largest numbers of all elements with this name, or nothing if there is none.
-    fn of_name(&mut self, name: &str, level: u32) -> Result<Weight> {
-        let mut most = Weight::default();
-        let count = self.names.get(name).map_or(0, Vec::len);
-        self.looks += count;
-        if self.looks > MOST_LOOKS {
-            return Err(too_long(None));
-        }
-        for index in 0..count {
-            let node = self.names[name][index];
-            let weight = self.of(node, level)?;
-            most.steps = most.steps.max(weight.steps);
-            most.elements = most.elements.max(weight.elements);
-            most.points = most.points.max(weight.points);
-        }
-        Ok(most)
-    }
-}
-
-fn spread(property: &str) -> Spread {
-    let has = |name| property.contains(name);
-    if has("marker") && !has("marker-start") && !has("marker-end") {
-        Spread::Points
-    } else if has("mask") || has("clip-path") || has("filter") {
-        Spread::Once
-    } else {
-        Spread::Elements
-    }
-}
-
-/// The names in `url(#name)`, and how many copies the property before them needs. A name ends where it
-/// ends for the library, because a name can have a space of another language at its end.
-fn references(text: &str) -> impl Iterator<Item = (Spread, &str)> {
-    text.match_indices("url(").filter_map(|(at, start)| {
-        let rest = without_spaces(&text[at + start.len()..]);
-        let name = match rest.chars().next()? {
-            quote @ ('"' | '\'') => {
-                let name = without_spaces(&rest[1..]).strip_prefix('#')?;
-                name.split(quote).next()?.trim_end()
+    /// The weight of something that another element refers to, or nothing if that is a circle.
+    fn target(&mut self, from: usize, target: usize, level: u32) -> Result<Option<Weight>> {
+        match self.known[target] {
+            Known::New => self.of(target, level + 1).map(Some),
+            Known::Open => {
+                self.circles.push((from, target));
+                Ok(None)
             }
-            _ => rest.strip_prefix('#')?.split([' ', ')']).next()?,
-        };
-
-        let mut start = at.saturating_sub(NAME);
-        while !text.is_char_boundary(start) {
-            start += 1;
+            Known::Done(weight) => Ok(Some(weight)),
         }
-        let before = &text[start..at];
-        let property = before
-            .rfind([';', '{'])
-            .map_or(before, |at| &before[at + 1..]);
-        // Without a name, the most copies count.
-        let spread = property
-            .split_once(':')
-            .map_or(Spread::Points, |it| spread(it.0));
-        Some((spread, name))
-    })
-}
-
-/// The library goes over these at the start of a name, and over no others.
-fn without_spaces(text: &str) -> &str {
-    text.trim_start_matches([' ', '\t', '\n', '\r'])
-}
-
-/// The rules of all style sheets, by the last part of their selectors. The parts before it can only
-/// make a rule fit fewer elements.
-struct Rules<'a> {
-    count: f64,
-    by_end: HashMap<End<'a>, Rule<'a>>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum End<'a> {
-    /// It can fit each element.
-    All,
-    Element(&'a str),
-    Class(&'a str),
-    Id(&'a str),
-}
-
-#[derive(Default)]
-struct Rule<'a> {
-    /// The length of all values.
-    letters: f64,
-    wanted: Vec<(Spread, &'a str)>,
-}
-
-impl<'a> Rules<'a> {
-    fn of(styles: &'a str) -> Self {
-        let mut rules = Self {
-            count: styles.matches(['{', ',']).count() as f64,
-            by_end: HashMap::new(),
-        };
-        if has_hidden_braces(styles) {
-            rules.add(End::All, styles);
-            return rules;
-        }
-        for rule in styles.split('}') {
-            match rule.rsplit_once('{') {
-                Some((selectors, values)) => {
-                    for selector in selectors.split(',') {
-                        rules.add(End::of(selector), values);
-                    }
-                }
-                None => rules.add(End::All, rule),
-            }
-        }
-        rules
-    }
-
-    fn add(&mut self, end: End<'a>, values: &'a str) {
-        let rule = self.by_end.entry(end).or_default();
-        rule.letters += values.trim().len() as f64;
-        rule.wanted.extend(references(values));
-    }
-
-    /// The rules that can be for this element. They can also be for others.
-    fn for_element(&self, node: Node<'a, '_>) -> impl Iterator<Item = &Rule<'a>> {
-        let classes = node.attribute("class").unwrap_or_default();
-        let ends = [End::All, End::Element(node.tag_name().name())];
-        let ends = ends.into_iter().chain(node.attribute("id").map(End::Id));
-        let ends = ends.chain(classes.split_whitespace().map(End::Class));
-        ends.filter_map(|end| self.by_end.get(&end))
-    }
-}
-
-impl<'a> End<'a> {
-    fn of(selector: &'a str) -> Self {
-        // Brackets, escapes, namespaces and comments.
-        if selector.contains(['(', '\\', '|', '/']) {
-            return Self::All;
-        }
-        let mut parts = selector.split(|c: char| c.is_whitespace() || matches!(c, '>' | '+' | '~'));
-        let last = parts.rfind(|part| !part.is_empty()).unwrap_or_default();
-        let last = last.split([':', '[']).next().unwrap_or_default();
-        let until_next = |name: &'a str| name.split(['.', '#']).next().unwrap_or_default();
-        if let Some((_, class)) = last.split_once('.') {
-            Self::Class(until_next(class))
-        } else if let Some((_, id)) = last.split_once('#') {
-            Self::Id(until_next(id))
-        } else if matches!(last, "" | "*") {
-            Self::All
-        } else {
-            Self::Element(last)
-        }
-    }
-}
-
-/// Whether a style sheet has braces in comments or in quotation marks. Then nobody can say easily
-/// where a rule ends.
-fn has_hidden_braces(styles: &str) -> bool {
-    let mut rest = styles;
-    while let Some(at) = rest.find(['"', '\'', '/']) {
-        let text = &rest[at..];
-        let (sign, text) = text.split_at(1);
-        let (end, text) = match (sign, text.strip_prefix('*')) {
-            ("/", None) => {
-                rest = text;
-                continue;
-            }
-            ("/", Some(text)) => ("*/", text),
-            _ => (sign, text),
-        };
-        let Some((inside, after)) = text.split_once(end) else {
-            return true;
-        };
-        if inside.contains(['{', '}']) {
-            return true;
-        }
-        rest = after;
-    }
-    false
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_end_of_a_selector_says_which_elements_it_can_fit() {
-        for (selector, end) in [
-            ("rect", End::Element("rect")),
-            (" g > rect:first-child ", End::Element("rect")),
-            (".a", End::Class("a")),
-            ("g rect.a.b", End::Class("a")),
-            ("rect#c.a", End::Class("a")),
-            ("rect.a#c", End::Class("a")),
-            ("#c", End::Id("c")),
-            ("rect#c:hover", End::Id("c")),
-            ("*", End::All),
-            ("[id=c]", End::All),
-            (":first-child", End::All),
-            ("g:not(.a", End::All),
-            ("svg|rect", End::All),
-            ("rect/**/", End::All),
-            ("r\\65 ct", End::All),
-            ("", End::All),
-        ] {
-            assert_eq!(End::of(selector), end, "{selector}");
-        }
-    }
-
-    #[test]
-    fn braces_that_are_no_braces_are_found() {
-        for style in [
-            "",
-            ".a{fill:red}",
-            ".a{font-family:'b'}/* c */",
-            "a/b{c:\"it's\"}",
-        ] {
-            assert!(!has_hidden_braces(style), "{style}");
-        }
-        for style in [
-            ".a{b:'}'}",
-            ".a{b:\"{\"}",
-            "/* .a{b:c} */",
-            ".a{b:'c}",
-            "/* c",
-        ] {
-            assert!(has_hidden_braces(style), "{style}");
-        }
-    }
-
-    #[test]
-    fn a_reference_knows_how_many_copies_it_needs() {
-        let found = |text: &'static str| references(text).collect::<Vec<_>>();
-        assert_eq!(
-            found("fill:url(#a);mask: url( '#b' );marker:url(\"#c\")"),
-            [
-                (Spread::Elements, "a"),
-                (Spread::Once, "b"),
-                (Spread::Points, "c")
-            ]
-        );
-        assert_eq!(found("marker-end:url(#a)"), [(Spread::Elements, "a")]);
-        assert_eq!(found("url(#a;b)"), [(Spread::Points, "a;b")]);
-        for (name, wanted) in [
-            ("#a ", "a"),
-            ("#a\u{2003}", "a\u{2003}"),
-            ("#a\n", "a\n"),
-            ("'#a\u{2003}'", "a"),
-            ("\t\" #a'b\"", "a'b"),
-        ] {
-            assert_eq!(
-                found(format!("mask:url({name})").leak()),
-                [(Spread::Once, wanted)]
-            );
-        }
-        assert_eq!(found("fill:url(a.svg#b)"), []);
     }
 }

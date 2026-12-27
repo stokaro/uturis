@@ -9,18 +9,30 @@ use crate::Picture;
 #[cfg(feature = "svg")]
 mod cost;
 mod detect;
+#[cfg(feature = "svg")]
+mod elements;
 mod fonts;
 #[cfg(feature = "svg")]
 mod numbers;
 #[cfg(feature = "svg")]
-mod scan;
+mod plain;
+#[cfg(feature = "svg")]
+mod sheet;
 #[cfg(feature = "svg")]
 mod tree;
 #[cfg(not(feature = "svg"))]
 #[path = "svg/without.rs"]
 mod tree;
 #[cfg(feature = "svg")]
+mod value;
+#[cfg(feature = "svg")]
 mod weight;
+#[cfg(feature = "svg")]
+mod work;
+#[cfg(feature = "svg")]
+mod write;
+#[cfg(feature = "svg")]
+mod xml;
 
 pub(crate) use detect::is_svg;
 pub use fonts::{Fonts, UsualFont, WantedFonts};
@@ -39,6 +51,21 @@ fn too_long(steps: Option<f64>) -> Error {
         // A larger number says nothing.
         needed: steps.filter(|&steps| steps < 1e15).map(milliseconds),
     }
+}
+
+#[cfg(feature = "svg")]
+fn too_large() -> Error {
+    Error::not_supported("an SVG with such large numbers")
+}
+
+#[cfg(feature = "svg")]
+fn too_large_file() -> Error {
+    Error::not_supported("an SVG with so much text")
+}
+
+#[cfg(feature = "svg")]
+fn too_deep() -> Error {
+    Error::not_supported("an SVG with so many levels inside of each other")
 }
 
 /// An SVG file that is open. It can be drawn many times, in several sizes.
@@ -89,6 +116,12 @@ impl DrawRequest {
 }
 
 impl Drawing {
+    /// Whether this build draws SVG files, so whether it has the feature `svg`.
+    #[must_use]
+    pub const fn is_supported() -> bool {
+        cfg!(feature = "svg")
+    }
+
     /// Reads a file, and draws nothing.
     ///
     /// The program calls `fonts` at most once, and only if the drawing has words.
@@ -115,6 +148,7 @@ impl Drawing {
     /// - A file with a width and a height has these. Units such as `mm` count.
     /// - With only one of them, the other one comes from the form of the `viewBox`.
     /// - With only a `viewBox`, it is the size of that. A percentage is a part of it.
+    /// - A percentage without a `viewBox` means nothing, and then both count as if they were not there.
     /// - With none of them, the size goes from the zero point to the end of what is drawn. If
     ///   nothing is drawn, it is 100 × 100.
     #[must_use]
@@ -143,6 +177,10 @@ impl Drawing {
     /// The limits are those of [`Drawing::open`]. Nothing can end the drawing itself: `stop` counts
     /// before and after it. So a drawing that would take longer than about a second is an error with
     /// [`LimitKind::WorkTime`]. A slow or busy computer needs more time.
+    ///
+    /// The estimate comes first and costs next to nothing, so a program can try a smaller size after
+    /// such an error. `needed` in the error is only where the count ended, and not all that the
+    /// drawing would need.
     ///
     /// # Errors
     ///

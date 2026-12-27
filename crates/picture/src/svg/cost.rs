@@ -5,12 +5,11 @@
 
 use resvg::tiny_skia::{PathSegment, Point, Rect, Transform};
 use resvg::usvg::filter::Filter;
-use resvg::usvg::filtra_types::{Input, Primitive};
+use resvg::usvg::filtra_types::{ColorInterpolation, Input, Primitive};
 use resvg::usvg::{self, ClipPath, Group, ImageKind, Mask, Node, Paint, Path, Pattern, Stroke};
 use uturis_base::{Error, LimitKind, Limits, Result};
 
-use super::scan::too_large as strange;
-use super::{MOST_STEPS, too_long};
+use super::{MOST_STEPS, too_large as strange, too_long};
 
 /// The steps for other things than pixels, and for each pixel of some, see [`MOST_STEPS`]. The numbers
 /// come from measurements.
@@ -18,6 +17,9 @@ const NODE: f64 = 500.0;
 const PATH: f64 = 3_000.0;
 const POINT: f64 = 60.0;
 const GRADIENT: f64 = 6.0;
+const STOP: f64 = 0.1;
+/// The library makes more stops if the colors between two of them are mixed as light.
+const STOPS_FOR_LIGHT: f64 = 64.0;
 const PATTERN: f64 = 40.0;
 const LAYER: f64 = 12.0;
 const ROW_OF_A_LINE: f64 = 12.0;
@@ -196,11 +198,9 @@ impl Cost {
                 bottom: 3.0 * height,
             },
         };
-        // The colors are divided by alpha at the end.
+        // The colors are divided by alpha at the end. The result itself is no layer.
         cost.steps(4.0 * layer.area.pixels())?;
-        cost.layer(4.0 * layer.area.pixels(), |cost| {
-            cost.group(tree.root(), transform, layer)
-        })?;
+        cost.group(tree.root(), transform, layer)?;
         Ok(cost)
     }
 
@@ -267,7 +267,10 @@ impl Cost {
                 0.0,
                 0.0,
             );
-            let back = turn.invert().ok_or_else(strange)?;
+            // The library draws nothing then.
+            let Some(back) = turn.invert() else {
+                return Ok(());
+            };
             transform = back.pre_concat(transform);
             own.area = layer.area.moved(back)?;
             own.filter = layer.filter.moved(back)?;
@@ -382,19 +385,23 @@ impl Cost {
     fn paint(&mut self, paint: &Paint, transform: Transform, layer: Layer) -> Result<f64> {
         Ok(match paint {
             Paint::Color(_) => 1.0,
-            Paint::LinearGradient(gradient) => {
-                self.steps(POINT * gradient.stops().len() as f64)?;
-                GRADIENT
-            }
-            Paint::RadialGradient(gradient) => {
-                self.steps(POINT * gradient.stops().len() as f64)?;
-                2.0 * GRADIENT
-            }
+            Paint::LinearGradient(gradient) => GRADIENT + self.stops(gradient)?,
+            Paint::RadialGradient(gradient) => 2.0 * GRADIENT + self.stops(gradient)?,
             Paint::Pattern(pattern) => {
                 self.pattern(pattern, transform, layer)?;
                 PATTERN
             }
         })
+    }
+
+    /// The steps for a pixel, because the stops of a gradient are searched for each.
+    fn stops(&mut self, gradient: &usvg::BaseGradient) -> Result<f64> {
+        let mut stops = gradient.stops().len() as f64;
+        if gradient.color_interpolation() == usvg::ColorInterpolation::LinearRGB {
+            stops *= STOPS_FOR_LIGHT;
+        }
+        self.steps(POINT * stops)?;
+        Ok(STOP * stops)
     }
 
     fn pattern(&mut self, pattern: &Pattern, transform: Transform, layer: Layer) -> Result<()> {
@@ -437,8 +444,7 @@ impl Cost {
 
     fn filter(&mut self, filter: &Filter, transform: Transform, layer: Layer) -> Result<()> {
         let pixels = layer.area.pixels();
-        // One more is there while a filter works.
-        self.layer(4.0 * pixels * (most_results(filter) + 1) as f64, |cost| {
+        self.layer(4.0 * pixels * most_results(filter), |cost| {
             for node in filter.nodes() {
                 let scale = scale(transform);
                 let radius = |it: f32, side: f64| (f64::from(it) * scale).clamp(0.0, side);
@@ -450,7 +456,8 @@ impl Cost {
                         let (width, height) = (layer.area.width(), layer.area.height());
                         radius(it.radius_x, width) + radius(it.radius_y, height)
                     }
-                    Primitive::Turbulence(it) => 150.0 * f64::from(it.num_octaves.max(0)),
+                    Primitive::Turbulence(it) => 40.0 * f64::from(it.num_octaves.max(0)),
+                    Primitive::Merge(_) => 1.5 * node.inputs.len() as f64,
                     Primitive::Image(group) => {
                         cost.group(group, transform, layer)?;
                         0.0
@@ -465,8 +472,19 @@ impl Cost {
 }
 
 /// How many results of a filter are needed at the same time.
-fn most_results(filter: &Filter) -> usize {
+fn most_results(filter: &Filter) -> f64 {
     let nodes = filter.nodes();
+    // Some steps need more while they work.
+    let more = nodes.iter().map(|node| {
+        let own = match node.primitive {
+            Primitive::GaussianBlur(_) => 0.5,
+            Primitive::DropShadow(_) | Primitive::Morphology(_) => 1.0,
+            _ => 0.0,
+        };
+        let is_changed = node.color_interpolation != ColorInterpolation::Srgb;
+        own + f64::from(u8::from(is_changed))
+    });
+    let more = more.fold(0.0, f64::max);
     let mut last_use = (0..nodes.len()).collect::<Vec<_>>();
     for (at, node) in nodes.iter().enumerate() {
         for input in &node.inputs {
@@ -483,7 +501,7 @@ fn most_results(filter: &Filter) -> usize {
         most = most.max(now);
         now -= ends[at];
     }
-    most
+    most as f64 + more
 }
 
 /// What the lines of a path need. `tiny-skia` goes over the rows of a form, and looks at each line

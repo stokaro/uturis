@@ -173,33 +173,58 @@
 //! still a known format, and [`Drawing::open`] gives [`Error::NotSupported`].
 //!
 //! The program gives the fonts, and the size of the result. A drawing uses no other file: no
-//! picture, style sheet or font at an address or in a folder, and no entity from another file. The
-//! result says what it does not show:
+//! picture, style sheet or font at an address or in a folder, and no entity from another file.
 //!
-//! - [`NotShown::Outside`]: places that need such another file.
-//! - [`NotShown::Script`] and [`NotShown::Movement`]: nothing runs, and nothing moves. The result is
-//!   what the file shows without them.
-//! - [`NotShown::Html`]: HTML inside of a drawing. Its words are in [`Drawing::text`].
-//! - [`NotShown::Parts`]: parts that the library does not know, such as text from old versions of
-//!   Inkscape (`flowRoot`), and fonts inside of the file.
-//! - [`NotShown::Characters`]: characters that no font of the program has.
-//! - [`NotShown::Images`]: pictures inside of the file that this crate cannot read. An SVG inside of
-//!   an SVG is one of them. The others are decoded with the limits and the notes of
-//!   [`PictureFile`].
+//! The library never sees the file of a stranger. The crate reads the file, and writes a new one
+//! with only what it knows. This is all of it:
+//!
+//! | | Known |
+//! | --- | --- |
+//! | Elements | `a`, `circle`, `clipPath`, `defs`, `ellipse`, `filter`, `g`, `image`, `line`, `linearGradient`, `marker`, `mask`, `path`, `pattern`, `polygon`, `polyline`, `radialGradient`, `rect`, `stop`, `svg`, `switch`, `symbol`, `text`, `textPath`, `tref`, `tspan`, `use` |
+//! | Steps of a filter | `feBlend`, `feColorMatrix`, `feComponentTransfer`, `feComposite`, `feConvolveMatrix`, `feDiffuseLighting`, `feDisplacementMap`, `feDistantLight`, `feDropShadow`, `feFlood`, `feFuncA`, `feFuncB`, `feFuncG`, `feFuncR`, `feGaussianBlur`, `feImage`, `feMerge`, `feMergeNode`, `feMorphology`, `feOffset`, `fePointLight`, `feSpecularLighting`, `feSpotLight`, `feTile`, `feTurbulence` |
+//! | Properties, as an attribute or in a style | `alignment-baseline`, `background-color`, `baseline-shift`, `clip-path`, `clip-rule`, `color`, `color-interpolation`, `color-interpolation-filters`, `direction`, `display`, `dominant-baseline`, `fill`, `fill-opacity`, `fill-rule`, `filter`, `flood-color`, `flood-opacity`, `font-family`, `font-kerning`, `font-optical-sizing`, `font-size`, `font-stretch`, `font-style`, `font-variant`, `font-variation-settings`, `font-weight`, `image-rendering`, `isolation`, `kerning`, `letter-spacing`, `lighting-color`, `marker-end`, `marker-mid`, `marker-start`, `mask`, `mask-type`, `mix-blend-mode`, `opacity`, `overflow`, `paint-order`, `shape-rendering`, `stop-color`, `stop-opacity`, `stroke`, `stroke-dasharray`, `stroke-dashoffset`, `stroke-linecap`, `stroke-linejoin`, `stroke-miterlimit`, `stroke-opacity`, `stroke-width`, `text-anchor`, `text-decoration`, `text-rendering`, `transform`, `transform-origin`, `visibility`, `white-space`, `word-spacing`, `writing-mode` |
+//! | In a style only | `cx`, `cy`, `d`, `height`, `r`, `rx`, `ry`, `width`, `x`, `y`, with numbers and lengths, and the short forms `font` and `marker` |
+//! | Colors | names, `#` with 3, 4, 6 and 8 signs, `currentColor`, and `rgb()`, `rgba()`, `hsl()`, `hsla()` in their old and new forms |
+//! | Values | `var()` with names such as `--color`, `light-dark()` with its first value, `inherit`, `initial`, `unset`, `!important` |
+//! | Selectors | `*`, names, classes, `#id`, `[a]` with all comparisons, `:not()`, `:is()`, `:where()`, `:nth-child()` and its relatives, `:root`, and the four ways to join them |
+//! | Rules | `@layer`, and `@media` for a screen in light colors |
+//! | References | `#name` inside of the file, and `data:` for pictures |
+//!
+//! A value that the crate does not understand does not replace the one before it, as in CSS. The
+//! result has a note for what is not there:
+//!
+//! | Note | What the file has |
+//! | --- | --- |
+//! | [`NotShown::Parts`] | another element of SVG, such as text of old versions of Inkscape (`flowRoot`) or a mesh; another value of a property above; another selector or `@media`; `backdrop-filter`, `clip`, `mask-border`, `mask-composite`, `mask-image`, `offset-path`, `rotate`, `scale`, `text-shadow`, `text-transform`, `transform-box`, `translate`, `vector-effect`, `-webkit-mask`, `-webkit-mask-image`, `-webkit-text-stroke`, if they do something; a font inside of the file; something that contains itself |
+//! | [`NotShown::Outside`] | a picture, a drawing, a style sheet or a font at an address or in another file |
+//! | [`NotShown::Images`] | a picture inside of the file that this crate cannot read. An SVG inside of an SVG is one of them. The others are decoded with the limits and the notes of [`PictureFile`] |
+//! | [`NotShown::Characters`] | characters that no font of the program has, each with its number |
+//! | [`NotShown::Script`] | a script. Nothing runs |
+//! | [`NotShown::Movement`] | an animation, or `@keyframes`. The result is what the file shows without it |
+//! | [`NotShown::Html`] | HTML inside of a drawing. Its words are in [`Drawing::text`] |
+//!
+//! Other properties and attributes have no note. Most of them change nothing that a picture shows
+//! (`cursor`, `aria-label`), or no browser knows them. One that does belongs into the first row.
+//! The same is true for the elements `title`, `desc`, `metadata`, `view`, `cursor`,
+//! `color-profile`, `font-face`, `font-face-src`, `handler` and `hkern`, and for all elements of
+//! other formats, such as the notes of a drawing program. A reference to a name that is not in the
+//! file has no note either.
 //!
 //! Files in UTF-8, UTF-16, Latin-1 and the table 1252 of Windows are read, and also files that do
 //! not name the namespace of SVG. A file that is packed with gzip (`.svgz`) has to be unpacked
 //! first.
 //!
 //! **A small file can want more than any computer has,** for example with copies of copies or with
-//! filters over the whole picture. The library cannot be stopped, and it does not say what it needs.
-//! So the crate counts the elements with all copies, the points, the pixels of each layer and the
-//! steps of each filter before the library begins. An estimate of more than a second is
-//! [`Error::Limit`] with [`LimitKind::WorkTime`], and more memory than [`Limits::decoder_bytes`] for
-//! the layers is one too. The estimate is for a usual computer of today. In a test with 78,000
-//! random drawings on a very busy one, the longest took 2.5 seconds. A file with numbers above a
-//! billion, or with more than 200 levels of elements or copies, is not supported. This depth fits
-//! into a stack of 2 MB.
+//! filters over the whole picture. The library cannot be stopped, and it does not say what it
+//! needs. So the crate counts the work for each of its loops before it begins. An estimate of more
+//! than a second is [`Error::Limit`] with [`LimitKind::WorkTime`], and more memory than
+//! [`Limits::decoder_bytes`] for the layers is one too. The estimate is for a usual computer of
+//! today. The longest of 354 files that were made to need long took 2.4 seconds on a busy one. [How
+//! an SVG is drawn](https://github.com/stokaro/uturis/blob/main/docs/svg.md) has a table with each
+//! loop and what limits it.
+//!
+//! A file with numbers above a billion, with places of more than a million pixels, or with more
+//! than 200 levels of elements or copies, is not supported. This depth fits into a stack of 2 MB.
 //!
 //! The library ends the program at some rare drawings. The checks find those that we know, and a
 //! `catch_unwind` around the library makes an error of the others. The program still writes the

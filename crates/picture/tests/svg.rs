@@ -9,53 +9,11 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::prelude::BASE64_STANDARD;
+use common::svg::{OPEN_SANS, draw, open, open_sans, open_with, painted, square, svg};
 use common::{at, encode, picture, size};
 use image::{DynamicImage, ImageFormat};
-use uturis_base::{Error, LimitKind, Limits, NotShown, Result, Stop};
-use uturis_picture::{
-    DrawRequest, Drawing, Fonts, Format, Picture, PictureFile, UsualFont, WantedFonts,
-};
-
-/// A font with Latin letters, and without Chinese ones.
-const OPEN_SANS: &[u8] = include_bytes!("../../pdf/tests/files/fonts/OpenSans-Regular.ttf");
-
-fn svg(attributes: &str, content: &str) -> String {
-    format!("<svg xmlns='http://www.w3.org/2000/svg' {attributes}>{content}</svg>")
-}
-
-/// 100 × 100, with this content.
-fn square(content: &str) -> String {
-    svg("width='100' height='100'", content)
-}
-
-fn open_with(
-    text: &str,
-    fonts: impl FnOnce(&WantedFonts) -> Fonts,
-    limits: &Limits,
-) -> Result<Drawing> {
-    Drawing::open(text.as_bytes(), fonts, limits, &Stop::new())
-}
-
-fn open(text: &str) -> Result<Drawing> {
-    open_with(text, |_| open_sans(), &Limits::default())
-}
-
-fn open_sans() -> Fonts {
-    let mut fonts = Fonts::new();
-    fonts.add_bytes(OPEN_SANS.to_vec());
-    fonts.set_usual(UsualFont::Serif, "Open Sans");
-    fonts
-}
-
-fn draw(text: &str, side: u32) -> Result<Picture> {
-    open(text)?.draw(&DrawRequest::with_longest_side(side), &Stop::new())
-}
-
-/// The pixels that are not transparent.
-fn painted(picture: &Picture) -> usize {
-    let pixels = picture.pixels.as_bytes().as_chunks::<4>().0.iter();
-    pixels.filter(|pixel| pixel[3] > 0).count()
-}
+use uturis_base::{Error, LimitKind, Limits, NotShown, Stop};
+use uturis_picture::{DrawRequest, Drawing, Fonts, Format, PictureFile, UsualFont, WantedFonts};
 
 fn link(kind: &str, file: &[u8]) -> String {
     let data = BASE64_STANDARD.encode(file);
@@ -180,7 +138,7 @@ fn only_a_drawing_with_words_asks_for_fonts() {
 
     let text = square(
         "<style>.a { font: bold 12px/1.5 'Two Words', serif }</style>\
-        <text y='50' font-family='Arial, sans-serif'>ab<tspan>c b</tspan></text>",
+        <text y='50' font-family='Arial, sans-serif'>ab<tspan class='a'>c b</tspan></text>",
     );
     let wanted = Cell::new(WantedFonts::default());
     let fonts = |found: &WantedFonts| {
@@ -193,7 +151,7 @@ fn only_a_drawing_with_words_asks_for_fonts() {
     let wanted = wanted.into_inner();
     assert_eq!(
         wanted.families,
-        ["Two Words", "serif", "Arial", "sans-serif"]
+        ["Arial", "sans-serif", "Two Words", "serif"]
     );
     assert_eq!(wanted.letters.into_iter().collect::<String>(), " abc");
 }
@@ -220,12 +178,43 @@ fn words_without_a_font_are_named() {
     let picture = drawing.draw(&request, &Stop::new()).unwrap();
     assert_eq!(painted(&picture), 0);
 
+    // A text of which nothing can be drawn.
+    let only = open(&square("<text y='50'>猫</text>")).unwrap();
+    assert_eq!(
+        (only.text(), only.not_shown()),
+        ("猫", &[missing(1, "猫")][..])
+    );
+    // Signs without a form are not missing.
+    let joined = open(&square("<text y='50'>a\u{200d}b\u{ad}\u{feff}</text>")).unwrap();
+    assert_eq!(joined.not_shown(), []);
+
     // A file that is no font, and one that is not there.
     let mut fonts = Fonts::new();
     fonts.add_bytes(b"no font".to_vec());
     fonts.add_file("/this/file/is/not/there.ttf");
     let drawing = open_with(&text, |_| fonts, &Limits::default()).unwrap();
     assert_eq!(drawing.not_shown(), [missing(8, "BEinrä猫")]);
+}
+
+/// Many drawings can share a font, so nobody has to copy it.
+#[test]
+fn a_font_can_be_given_in_each_form_that_has_its_bytes() {
+    let shared: std::sync::Arc<[u8]> = OPEN_SANS.into();
+    let text = square("<text y='50' font-family='Open Sans'>Words</text>");
+    let ink = |change: &dyn Fn(&mut Fonts)| {
+        let mut fonts = Fonts::new();
+        change(&mut fonts);
+        let drawing = open_with(&text, |_| fonts, &Limits::default()).unwrap();
+        assert_eq!(drawing.not_shown(), []);
+        let request = DrawRequest::with_longest_side(100);
+        painted(&drawing.draw(&request, &Stop::new()).unwrap())
+    };
+    let all = [
+        ink(&|fonts| fonts.add_bytes(OPEN_SANS)),
+        ink(&|fonts| fonts.add_bytes(OPEN_SANS.to_vec())),
+        ink(&|fonts| fonts.add_bytes(shared.clone())),
+    ];
+    assert!(all[0] > 100 && all == [all[0]; 3], "{all:?}");
 }
 
 #[test]
@@ -346,14 +335,60 @@ fn pictures_inside_are_read_by_this_crate() {
     // All pictures together have the limit of one.
     let mut limits = Limits::default();
     limits.pixels = 6000;
-    let two = square(&link("image/png", &png).repeat(2));
+    let pictures = [ImageFormat::Png, ImageFormat::Jpeg, ImageFormat::Bmp];
+    let pictures = pictures.map(|format| link("image/png", &encode(&rgb, format)));
+    // One that is there many times counts once.
+    let two = square(&pictures[..2].concat().repeat(9));
     assert!(open_with(&two, |_| Fonts::new(), &limits).is_ok());
-    let three = square(&link("image/png", &png).repeat(3));
-    let error = open_with(&three, |_| Fonts::new(), &limits).err();
+    let error = open_with(&square(&pictures.concat()), |_| Fonts::new(), &limits).err();
     let Some(Error::Limit { kind, needed, .. }) = error else {
         panic!("{error:?}");
     };
     assert_eq!((kind, needed), (LimitKind::Pixels, Some(7500)));
+
+    // One that cannot be read costs as much as a good one, and also only once.
+    let bad = link("image/png", &png[..png.len() - 40]).replace("<image", "<image id='a'");
+    let many = square(&format!("{bad}{}", "<use href='#a'/>".repeat(400)));
+    let found = open_with(&many, |_| Fonts::new(), &limits).unwrap();
+    assert_eq!(found.not_shown(), [NotShown::Images { count: 1 }]);
+    let cut = [40, 41, 42].map(|cut| link("image/png", &png[..png.len() - cut]));
+    assert!(open_with(&square(&cut.concat()), |_| Fonts::new(), &limits).is_err());
+    let no_data = "<image width='9' height='9' href='data:image/png;base64,!!!!'/>";
+    let found = open(&square(no_data)).unwrap();
+    assert_eq!(found.not_shown(), [NotShown::Images { count: 1 }]);
+}
+
+/// The letters of a picture can look like a large number, such as `+5e12`.
+#[test]
+fn a_picture_is_no_number() {
+    let mut random = 1_u32;
+    let noise = image::RgbImage::from_fn(300, 200, |_, _| {
+        random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        image::Rgb([
+            (random >> 8) as u8,
+            (random >> 16) as u8,
+            (random >> 24) as u8,
+        ])
+    });
+    let content = link("image/png", &encode(&noise.into(), ImageFormat::Png));
+    let picture = draw(&square(&content), 300).unwrap();
+    assert_eq!((painted(&picture), picture.not_shown), (300 * 200, vec![]));
+}
+
+/// A card with a shadow, as Figma writes it, in the size of a large preview.
+#[test]
+fn a_shadow_over_the_whole_drawing_is_not_too_much() {
+    let text = square(
+        "<filter id='f' x='0' y='0' width='100' height='100' filterUnits='userSpaceOnUse' \
+         color-interpolation-filters='sRGB'><feFlood flood-opacity='0' result='a'/>\
+         <feColorMatrix in='SourceAlpha' values='0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 127 0' \
+         result='b'/><feOffset dy='4'/><feGaussianBlur stdDeviation='2'/>\
+         <feComposite in2='b' operator='out'/>\
+         <feColorMatrix values='0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0.25 0'/>\
+         <feBlend in2='a' result='c'/><feBlend in='SourceGraphic' in2='c'/></filter>\
+         <g filter='url(#f)'><rect x='4' width='92' height='92' rx='8' fill='#fff'/></g>",
+    );
+    assert!(draw(&text, 2048).is_ok());
 }
 
 #[test]
@@ -470,14 +505,9 @@ fn a_file_that_wants_too_much_is_refused_at_once() {
             "<filter id='a'>{inside}</filter><rect width='100' height='100' filter='url(#a)'/>"
         ))
     };
-    let circle = "<g id='a'><use href='#b'/></g><g id='b'><use href='#a'/><use href='#a'/></g>";
     let files = [
         ("entities", entities),
         ("copies of copies", doubled("g", "")),
-        (
-            "a circle of copies",
-            square(&format!("{circle}<use href='#a'/>")),
-        ),
         ("masks of masks", doubled("mask", "mask")),
         ("clips of clips", doubled("clipPath", "clip-path")),
         ("patterns of patterns", doubled("pattern", "fill")),
@@ -535,10 +565,30 @@ fn a_file_that_wants_too_much_is_refused_at_once() {
     }
 }
 
+/// The part that would show itself is left out, and all others are there.
+#[test]
+fn a_circle_of_references_is_cut() {
+    let rect = "<rect width='100' height='100'/>";
+    for circle in [
+        "<g id='a'><use href='#b'/></g><g id='b'><use href='#a'/><use href='#a'/></g>",
+        "<g id='a'><use href='#a'/></g>",
+        "<use id='a' href='#b'/><use id='b' href='#a'/>",
+        "<mask id='a'><rect width='9' height='9' mask='url(#a)'/></mask>\
+         <rect width='9' height='9' mask='url(#a)'/>",
+        "<pattern id='a' width='9' height='9'><rect width='9' height='9' fill='url(#a)'/></pattern>\
+         <rect width='9' height='9' fill='url(#a)'/>",
+        "<linearGradient id='a' href='#b'/><linearGradient id='b' href='#a'/>\
+         <rect width='9' height='9' fill='url(#a)'/>",
+    ] {
+        let picture = draw(&square(&format!("{circle}{rect}")), 10).unwrap();
+        assert_eq!(painted(&picture), 100, "{circle}");
+    }
+}
+
 /// The library copies a thing for each element that uses it. So one large thing and many small
 /// elements are as bad as millions of large ones.
 #[test]
-fn a_large_thing_with_many_copies_is_refused_at_once() {
+fn a_large_thing_with_many_copies_ends_soon() {
     let rect = "<rect width='9' height='9'/>";
     let (large, many) = (rect.repeat(3000), 3000);
     let long = "L9 9".repeat(100_000);
@@ -598,7 +648,7 @@ fn a_large_thing_with_many_copies_is_refused_at_once() {
         (
             "a marker for each point of a polyline",
             square(&format!(
-                "{marker}<polyline marker='url(#m)' points='{}'/>",
+                "{marker}<polyline style='marker:url(#m)' points='{}'/>",
                 "1 1 ".repeat(many)
             )),
         ),
@@ -606,9 +656,9 @@ fn a_large_thing_with_many_copies_is_refused_at_once() {
             "two elements with the same name",
             square(&format!(
                 "{}{}{}{}",
-                mask("a", rect),
-                mask("b", &masked("a").repeat(many)),
                 mask("a", &large),
+                mask("b", &masked("a").repeat(many)),
+                mask("a", rect),
                 masked("b")
             )),
         ),
@@ -622,6 +672,124 @@ fn a_large_thing_with_many_copies_is_refused_at_once() {
             )),
         ),
         (
+            "a value that is inherited",
+            square(&format!(
+                "<g stroke='red' stroke-dasharray='{}'>{paths}</g>",
+                "1 ".repeat(20_000)
+            )),
+        ),
+        (
+            "a value that is inherited from a style",
+            square(&format!(
+                "<g style=\"font-family:'{}'\">{}</g>",
+                "a','".repeat(20_000),
+                "<text y='9'>a</text>".repeat(20_000)
+            )),
+        ),
+        (
+            "a selector with a choice of parents",
+            sheet(
+                &format!("x {} rect{{fill:red}}", "g ".repeat(8)),
+                &format!("{}{rect}{}", "<g>".repeat(150), "</g>".repeat(150)),
+            ),
+        ),
+        (
+            "a long selector",
+            sheet(&format!("{}{{x:y}}", "rect + ".repeat(9000)), &rects),
+        ),
+        (
+            "long classes and many rules",
+            sheet(
+                &".b{x:y}".repeat(3000),
+                &format!("<rect class='{}'/>", "a ".repeat(1500)).repeat(1500),
+            ),
+        ),
+        (
+            "copies of a thing with many comments",
+            square(&format!(
+                "<g id='a'>{}</g>{}",
+                "<!---->".repeat(200_000),
+                "<use href='#a'/>".repeat(many)
+            )),
+        ),
+        (
+            "the text of another element",
+            square(&format!(
+                "<g id='a' display='none'>{}</g>{}",
+                "ab ".repeat(700),
+                "<text><tref href='#a'/></text>".repeat(2000)
+            )),
+        ),
+        (
+            "spaces that are kept",
+            square(&format!(
+                "<text xml:space='preserve'>a{}b</text>",
+                " ".repeat(200_000)
+            )),
+        ),
+        (
+            "a style for each letter",
+            square(&format!(
+                "<text>{}</text>",
+                "<tspan>a</tspan>".repeat(10_000)
+            )),
+        ),
+        (
+            "letters on a long path",
+            square(&format!(
+                "<path id='a' d='M0 0{}'/><text><textPath href='#a'>{}</textPath></text>",
+                "L9 9".repeat(100_000),
+                "a".repeat(9000)
+            )),
+        ),
+        (
+            "a list of filters for each element",
+            square(&format!("<rect style='filter:{}'/>", "blur(1px) ".repeat(300)).repeat(300)),
+        ),
+        (
+            "names for all elements",
+            sheet(
+                &format!(
+                    "*{{{}}}",
+                    (0..3000)
+                        .map(|it| format!("--a{it}:b;"))
+                        .collect::<String>()
+                ),
+                &rects,
+            ),
+        ),
+        (
+            "a name that doubles its value",
+            sheet(
+                &format!(
+                    "*{{{}--a40:red;fill:var(--a0)}}",
+                    (0..40)
+                        .map(|it| format!("--a{it}:var(--a{0}) var(--a{0});", it + 1))
+                        .collect::<String>()
+                ),
+                &rects,
+            ),
+        ),
+        (
+            "gradients that lead to each other",
+            square(&format!(
+                "{}{}",
+                (0..5000)
+                    .map(|it| format!("<linearGradient id='g{it}' href='#g{}'/>", it + 1))
+                    .collect::<String>(),
+                "<rect width='9' height='9' fill='url(#g0)'/>".repeat(many)
+            )),
+        ),
+        (
+            "letters that no font has",
+            square(
+                &(0..9000)
+                    .filter_map(|it| char::from_u32(0x4e00 + it))
+                    .map(|c| format!("<text>{c}</text>"))
+                    .collect::<String>(),
+            ),
+        ),
+        (
             "many elements with the same name",
             square(&"<g id='a'><use href='#a'/></g>".repeat(50_000)),
         ),
@@ -630,14 +798,17 @@ fn a_large_thing_with_many_copies_is_refused_at_once() {
         let start = Instant::now();
         let error = open(&text).err();
         assert!(start.elapsed() < Duration::from_secs(20), "{name}");
-        let is_time = matches!(
+        // Some of them cost little here, and are drawn.
+        let is_right = matches!(
             error,
-            Some(Error::Limit {
-                kind: LimitKind::WorkTime,
-                ..
-            })
+            None | Some(
+                Error::Limit {
+                    kind: LimitKind::WorkTime,
+                    ..
+                } | Error::NotSupported { .. }
+            )
         );
-        assert!(is_time, "{name}: {error:?}");
+        assert!(is_right, "{name}: {error:?}");
     }
     // A layer of a map, or a style sheet of a drawing program, is not like that.
     let text = square(&format!(
@@ -649,7 +820,44 @@ fn a_large_thing_with_many_copies_is_refused_at_once() {
     assert!(draw(&text, 100).is_ok());
 }
 
-/// Without optimization, and with the stack that a second thread of a program has.
+/// The crate looks at the file before the library does. These would keep a simple search busy.
+#[test]
+fn a_file_cannot_keep_the_crate_itself_busy() {
+    let files = [
+        format!("<path style='{}'/>", "font:a ".repeat(500_000)),
+        format!("<style>.a{{{}}}</style>", "font:".repeat(500_000)),
+        format!("<path fill='{}'/>", "url(#a".repeat(500_000)),
+        format!(
+            "<style>path{{fill:{}}}</style>{}",
+            "url(#a) ".repeat(50_000),
+            "<path/>".repeat(5000)
+        ),
+        format!(
+            "<style>{}{{x:{}}}</style>",
+            ".b,".repeat(300_000),
+            "a ".repeat(100_000)
+        ),
+        format!("<switch>{}</switch>", "<foreignObject/>".repeat(100_000)),
+        format!(
+            "{}{}{}",
+            "<text>".repeat(190),
+            "a b ".repeat(100_000),
+            "</text>".repeat(190)
+        ),
+        format!(
+            "<text font-family='{}'>a</text>",
+            (0..60_000).map(|it| format!("F{it},")).collect::<String>()
+        ),
+    ];
+    for content in files {
+        let start = Instant::now();
+        let _ = open(&square(&content));
+        let kind = &content[..30];
+        assert!(start.elapsed() < Duration::from_secs(20), "{kind}");
+    }
+}
+
+/// This is the stack that a second thread of a program has.
 #[test]
 fn the_deepest_drawing_fits_into_a_small_stack() {
     let thread = std::thread::Builder::new().stack_size(2 << 20);
@@ -668,6 +876,60 @@ fn the_deepest_drawing_fits_into_a_small_stack() {
         ));
     };
     thread.spawn(work).unwrap().join().unwrap();
+}
+
+/// The reader for XML copies the text of an entity for each time that it is named.
+#[test]
+fn the_reader_for_xml_cannot_be_kept_busy() {
+    let with = |entities: &str, content: &str| {
+        let start = Instant::now();
+        let error = open(&format!("<!DOCTYPE svg [{entities}]>{}", square(content))).err();
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            start.elapsed()
+        );
+        error
+    };
+    let entity = |name: &str, value: &str| format!("<!ENTITY {name} '{value}'>");
+    // As drawing programs write the names of their formats.
+    let usual = entity("ns", "http://www.w3.org/2000/svg");
+    assert!(with(&usual, &"<g kind='&ns;'/>".repeat(1000)).is_none());
+    let long = entity("a", &"b".repeat(200_000));
+    let list = |count: usize, one: &str| -> String {
+        (0..count).map(|it| format!(" {one}{it}=''")).collect()
+    };
+    let chain: String = (1..9)
+        .map(|it| entity(&format!("a{it}"), &format!("&a{};", it - 1).repeat(10)))
+        .collect();
+    for error in [
+        with(&long, &"<g kind='&a;'/>".repeat(20_000)),
+        with(&long, &"&a;".repeat(20_000)),
+        with(&(entity("a0", "words") + &chain), "<text>&a8;</text>"),
+        with(&entity("a", "b").repeat(100_000), &"&a;".repeat(50_000)),
+        // The reader compares each attribute with the others, and each name with all prefixes.
+        with("", &format!("<g{}/>", list(60_000, "a"))),
+        with("", &format!("<g a='>'{}/>", list(60_000, "a"))),
+        with(
+            "",
+            &format!("<g{}>{}</g>", list(9000, "xmlns:a"), "<g/>".repeat(200_000)),
+        ),
+        with(
+            &format!("<!ENTITY a \"<g{}/>\">", list(9000, "a")),
+            &"&a;".repeat(80),
+        ),
+    ] {
+        let is_right = matches!(
+            error,
+            Some(
+                Error::Limit {
+                    kind: LimitKind::WorkTime,
+                    ..
+                } | Error::NotSupported { .. }
+            )
+        );
+        assert!(is_right, "{error:?}");
+    }
 }
 
 #[test]

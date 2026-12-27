@@ -1340,6 +1340,7 @@ name = "uturis-picture"
 version = "0.0.0"
 dependencies = [
  "base64",
+ "data-url",
  "fax 0.3.0",
  "flate2",
  "fontdb",
@@ -1350,6 +1351,7 @@ dependencies = [
  "png",
  "resvg",
  "ruzstd",
+ "svgtypes",
  "tiff",
  "uturis-base",
  "weezl",
