@@ -3,6 +3,7 @@
 This list has all code in the repository that comes from another project, with the commit it was taken from. A pull request that brings such code adds a line. Code of third parties keeps its own notice too, and the line names its license.
 
 | Here | Taken from | Commit | License | Changes |
+| `crates/text/src/formatted.rs` and `formatted/` | [ArcForge](https://github.com/stokaro/arcforge), `crates/core/src/formatted.rs` and `formatted/` | `7fb24217dfa292458775cd6bf0a37bb78b13c637` | MIT, Copyright (c) 2026 Stokaro | Adapted cancellation, limits, embedded images and reading in parts |
 | --- | --- | --- | --- | --- |
 | `xtask/src/main.rs`, `.cargo/config.toml`, `.gitattributes`, `deny.toml`, `.github/workflows/ci.yml`, `.github/pull_request_template.md` | [Depaper](https://github.com/stokaro/depaper), the files with the same names | `4762c886d5b7e0bd465b9b5c126fedd620ffb91b` | MIT, Copyright (c) 2026 Stokaro | Only the parts that are needed here, with other systems and licenses |
 | `crates/picture/src/jpeg.rs`, `png.rs`, `tiff.rs`, `reduce.rs` and `samples.rs`, with their tests | [ArcForge](https://github.com/stokaro/arcforge), `crates/ui-egui/src/preview_image_jpeg.rs` and `preview_image_reduce.rs` | `43ed0b4dd10d8b6480a2602aa1f189d3625e8f05` | MIT, Copyright (c) 2026 Stokaro | Split by format; the limits, the stop and the errors are those of `uturis-base`; heads, pages, pictures with a missing end, and the averages with alpha and of a picture in memory are new |

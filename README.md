@@ -43,3 +43,14 @@ A viewer application is planned for later. It is not a part of the present work,
 ## License
 
 [MIT](LICENSE)
+
+### HTML and Markdown
+
+The `formatted` feature of `uturis-text` reads UTF-8 from a reader with
+`formatted::read`. The caller can lower the limits of 4 MiB of input, 2 MiB of
+text and addresses, and 20,000 blocks. Check `stopped` before using the prefix.
+Links and pictures are inert. `Run::embedded_image` accepts inline raster data
+up to a separate byte limit. The caller chooses how to decode and draw it.
+`FormattedDocument::pages` prints the plain text in Courier with a page cap.
+It reports substitutions for characters outside printable ASCII and uses
+alternative text for pictures. Use the blocks for a styled, multilingual view.
