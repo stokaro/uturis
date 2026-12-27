@@ -2,11 +2,12 @@
 
 Uturis is a Rust library that opens pictures, documents and formatted texts and draws them, so that a program can show them. It only shows files. It never changes one.
 
-It is at its start. Three crates exist:
+The workspace includes these crates:
 
 - `uturis-base` has the small types that all crates share: how to stop the work, the limits, and the kinds of errors.
 - `uturis-picture` reads picture files (JPEG, PNG, TIFF, GIF, WebP, BMP and others) and gives their pixels, in full size or smaller. With the feature `svg`, it also draws SVG files.
 - `uturis-pdf` draws the pages of PDF files in any size.
+- `uturis-office` reads named parts from a package supplied by the application.
 
 A program names them with a commit, and needs nothing else. There are no `[patch]` lines:
 
