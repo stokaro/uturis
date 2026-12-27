@@ -34,7 +34,7 @@
 //! TIFF with Lab, JBIG, JPEG 2000 or WebP, with 32 bits in tiles for each color alone, with fewer
 //! pixels for the colors than for the brightness if each is stored alone, or with a fax of group 4
 //! that has more than 65,535 rows in one strip. It is also true for DDS with sides that are no
-//! multiple of 4. HEIC and AVIF are known formats, and not read. HEIC is planned.
+//! multiple of 4. HEIC needs the optional feature `heic`. AVIF is recognized only.
 //!
 //! An SVG has no size in pixels and needs fonts, so [`PictureFile`] does not read it, and
 //! [`Drawing`] does, see [Drawings](#drawings).
@@ -259,6 +259,8 @@ mod end;
 mod exif;
 mod file;
 mod format;
+#[cfg(feature = "heic")]
+mod heic;
 mod info;
 mod jpeg;
 mod overlay;
