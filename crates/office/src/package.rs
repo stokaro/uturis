@@ -156,11 +156,13 @@ impl<'a> Package<'a> {
         Ok(())
     }
 
-    pub(crate) fn duplicates(&self) -> impl Iterator<Item = &str> {
-        self.index
-            .iter()
-            .filter(|(_, position)| position.is_none())
-            .map(|(name, _)| name.as_str())
+    // The text comparison also needs to know which names were left out.
+    // The flag says that a lookup by this exact name identifies this entry.
+    pub(crate) fn listed_names(&self) -> impl Iterator<Item = (&str, bool)> {
+        self.entries.iter().enumerate().map(|(i, entry)| {
+            let readable = self.index.get(&entry.name) == Some(&Some(i));
+            (entry.name.as_str(), readable)
+        })
     }
 
     /// Counts of names omitted from [Self::names].
@@ -169,11 +171,9 @@ impl<'a> Package<'a> {
     }
     /// Unique readable names in their original order, with forward slashes.
     pub fn names(&self) -> Vec<String> {
-        self.entries
-            .iter()
-            .enumerate()
-            .filter(|(i, e)| self.index.get(&e.name) == Some(&Some(*i)))
-            .map(|(_, e)| e.name.clone())
+        self.listed_names()
+            .filter(|(_, readable)| *readable)
+            .map(|(name, _)| name.to_owned())
             .collect()
     }
     fn find(&self, name: &str) -> Result<usize> {
