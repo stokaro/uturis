@@ -265,6 +265,9 @@ fn the_comparison_reads_the_actual_spelling_of_each_text_part() {
 fn the_comparison_reports_rejected_text_parts_but_ignores_unrelated_pictures() {
     for (name, omitted) in [
         ("/WoRd/Endnotes2.XML", true),
+        (r"\Word\Endnotes5.xml", true),
+        ("word//endnotes5.xml", true),
+        ("WoRD/./EndNotes5.Xml", true),
         ("/word/HEADER2.xml", true),
         ("WORD/COMMENTS.xml", true),
         ("/word/media/picture.png", false),
@@ -276,6 +279,31 @@ fn the_comparison_reports_rejected_text_parts_but_ignores_unrelated_pictures() {
             "{name}"
         );
         assert!(!out.source.unwrap().contains("Omitted"));
+    }
+}
+
+#[test]
+fn the_comparison_never_picks_a_case_variant_of_a_duplicate() {
+    let stop = Stop::new();
+    let files = office::docx().parts;
+    let bytes = office::pack(&files);
+    for position in 0..=2 {
+        // Only the adapter's directory can list exact duplicates.
+        let mut directory = Directory(files.clone());
+        let mut names = vec!["word/endnotes5.xml"; 2];
+        names.insert(position, "WORD/ENDNOTES5.xml");
+        for name in names {
+            directory
+                .0
+                .push((name.into(), b"<t>Unrendered</t>".to_vec()));
+        }
+        let parts = package::Package::open(&directory, package::Budget::default(), &stop).unwrap();
+        let input = Input::new(&bytes, &Limits::default(), &stop)
+            .unwrap()
+            .with_parts(&parts);
+        let result = convert(input, Kind::Docx).unwrap();
+        assert!(result.missing.contains(&Missing::NotCompared));
+        assert!(!result.source.unwrap().contains("Unrendered"));
     }
 }
 

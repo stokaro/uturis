@@ -133,6 +133,27 @@ fn has_usual_picture(package: &Package, object: &str) -> bool {
     picture.is_some_and(|picture| !picture.is_empty() && !picture.starts_with(b"VCLMTF"))
 }
 
+// A rejected path can still identify a gap in the comparison. Ignore
+// redundant separators and current-directory components for reporting
+// only. Never resolve a parent directory or use this key for a read.
+fn comparison_key(name: &str, readable: bool) -> String {
+    if readable {
+        return name.to_ascii_lowercase();
+    }
+    let mut key = String::new();
+    for part in name.split(['/', '\\']) {
+        if matches!(part, "" | ".") {
+            continue;
+        }
+        if !key.is_empty() {
+            key.push('/');
+        }
+        key.push_str(part);
+    }
+    key.make_ascii_lowercase();
+    key
+}
+
 // Match the usual ASCII names without changing the address of a part.
 // Never choose between two spellings or try to open an invalid name.
 fn comparison_parts<'a>(
@@ -144,18 +165,16 @@ fn comparison_parts<'a>(
     let mut selected = Vec::new();
     let mut complete = true;
     for (name, readable) in package.listed_names() {
-        let key = name.trim_start_matches(['/', '\\']).to_ascii_lowercase();
+        let key = comparison_key(name, readable);
         let text = has_words(&key);
         if !text && !check_only(&key, kind) {
             continue;
         }
-        if !readable {
-            complete = false;
-            continue;
-        }
+        // Reserve the spelling even if the package rejected it as a duplicate.
+        complete &= readable;
         let first = *positions.entry(key).or_insert(selected.len());
         if first == selected.len() {
-            selected.push(Some((name, text)));
+            selected.push(readable.then_some((name, text)));
         } else {
             complete = false;
             selected[first] = None;
