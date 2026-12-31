@@ -1,5 +1,8 @@
 //! Reads the words of a file without the libraries, to find what they lose.
 
+mod word;
+mod xml;
+
 use quick_xml::Reader;
 use quick_xml::events::{BytesRef, BytesStart, Event};
 
@@ -49,6 +52,7 @@ pub fn read(file: crate::Drawing<'_>, kind: Kind) -> Option<Source> {
     let mut left = MOST_BYTES;
     let mut words = Words::new(kind);
     let (parts, mut is_compared) = comparison_parts(file.package?, kind, has_words);
+    let mut references = word::References::default();
     let mut damaged = 0;
     for (name, has_words) in parts {
         // This is a second, optional reading. Do not request a part that
@@ -57,29 +61,45 @@ pub fn read(file: crate::Drawing<'_>, kind: Kind) -> Option<Source> {
             is_compared = false;
             continue;
         }
-        let word_styles = kind == Kind::Docx && name.eq_ignore_ascii_case("word/styles.xml");
+        let word_part = kind == Kind::Docx && !has_words;
         let Some(content) = package.read(name, left) else {
-            if word_styles {
+            if word_part {
                 damaged += 1;
             } else {
                 is_compared = false;
             }
             continue;
         };
-        left -= content.len() as u64;
-        // A part may use a different encoding, even if it is valid XML.
-        let Ok(content) = String::from_utf8(content) else {
+        let Some(content) = xml::decode(content, &mut left) else {
             is_compared = false;
             continue;
         };
+        if kind == Kind::Docx && name.eq_ignore_ascii_case("word/document.xml") {
+            is_compared &= references.collect(&content).is_some();
+        }
         let is_whole = if has_words {
             words.read(&content)
-        } else if word_styles {
-            complete_styles(&content)
+        } else if word_part {
+            let key = name.to_ascii_lowercase();
+            let root = if key == "word/styles.xml" {
+                "styles"
+            } else if key.starts_with("word/header") {
+                "hdr"
+            } else {
+                "ftr"
+            };
+            complete_word_part(&content, root)
         } else {
             Words::new(kind).read(&content)
         };
         damaged += u64::from(!is_whole);
+    }
+    match references.missing(file.package?, &package, &mut left) {
+        Some((absent, complete)) => {
+            damaged += absent;
+            is_compared &= complete;
+        }
+        None => is_compared = false,
     }
     let mut missing = Vec::new();
     if damaged > 0 {
@@ -184,9 +204,9 @@ fn comparison_parts<'a>(
     (selected.into_iter().flatten().collect(), complete)
 }
 
-// The style names do not belong in the document text. Check the root and
-// the element boundaries without collecting any words or interpreting styles.
-fn complete_styles(content: &str) -> bool {
+// Neither style names nor words from unused headers and footers belong in
+// the comparison. Still check their XML for damaged elements and attributes.
+fn complete_word_part(content: &str, expected: &str) -> bool {
     let mut reader = Reader::from_str(content);
     let mut depth = 0_usize;
     let mut root = false;
@@ -196,8 +216,11 @@ fn complete_styles(content: &str) -> bool {
         };
         match &event {
             Event::Start(tag) | Event::Empty(tag) => {
+                if !word::valid_attributes(tag) {
+                    return false;
+                }
                 if depth == 0 {
-                    if root || tag.local_name().as_ref() != "styles" {
+                    if root || tag.local_name().as_ref() != expected {
                         return false;
                     }
                     root = true;
@@ -209,7 +232,8 @@ fn complete_styles(content: &str) -> bool {
             Event::Text(text) if depth == 0 && !text.xml10_content().trim().is_empty() => {
                 return false;
             }
-            Event::GeneralRef(_) | Event::CData(_) if depth == 0 => return false,
+            Event::GeneralRef(name) if depth == 0 || letter(name).is_none() => return false,
+            Event::CData(_) if depth == 0 => return false,
             Event::Eof => return root && depth == 0,
             _ => {}
         }
@@ -218,12 +242,8 @@ fn complete_styles(content: &str) -> bool {
 
 /// Headers, footers and styles can contain words that no page uses.
 fn check_only(name: &str, kind: Kind) -> bool {
-    let is_in_word = |part: &str| part.starts_with("header") || part.starts_with("footer");
     match kind {
-        Kind::Docx if name == "word/styles.xml" => true,
-        Kind::Docx => name
-            .strip_prefix("word/")
-            .is_some_and(|name| name.ends_with(".xml") && is_in_word(name)),
+        Kind::Docx => name == "word/styles.xml" || word::is_margin(name),
         Kind::Odt | Kind::Ods | Kind::Odp | Kind::Odg => name == "styles.xml",
         _ => false,
     }

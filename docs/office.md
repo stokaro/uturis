@@ -38,11 +38,18 @@ required part can leave the converter without a document.
 
 The comparison recognizes text parts by name regardless of ASCII case. It
 reads a part by its exact name. Two spellings of the same text part, a
-rejected name such as `/word/document.xml` or XML outside UTF-8 can leave
-the comparison incomplete. Check `Missing::NotCompared`. The converter
-checks the root and element boundaries of Word's `word/styles.xml` and
-reports a broken style sheet in `Missing::DamagedParts`. It does not check
-each individual style or count style names as document words.
+rejected name such as `/word/document.xml` or an uncertain encoding can
+leave the comparison incomplete. Check `Missing::NotCompared`. The reader
+accepts UTF-8 and UTF-16 in either byte order. For UTF-16 it needs a byte
+order mark or an explicit UTF-16LE or UTF-16BE declaration.
+
+For Word files, `Missing::DamagedParts` includes missing headers and
+footers referenced by the main document. Unused relationships do not
+count. The comparison never fetches a relationship target. An external
+target or an ambiguous relationship leaves the comparison incomplete.
+The converter checks the root, element boundaries and attributes of the
+usual headers, footers and `word/styles.xml`. It does not interpret
+individual styles or count style names as document words.
 
 Only `Limits::input_bytes` bounds this input. The package budget applies to
 the adapter. ArtCraft also parses the original bytes itself. With a package, conversion checks declared XML and relationship sizes

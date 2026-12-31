@@ -260,6 +260,10 @@ fn with_extra_part(
     data: &[u8],
 ) -> uturis_office::Converted {
     files.push((name.into(), data.to_vec()));
+    with_parts(kind, files)
+}
+
+fn with_parts(kind: Kind, files: Parts) -> uturis_office::Converted {
     let bytes = office::pack(&files);
     let directory = Directory(files);
     let stop = Stop::new();
@@ -338,8 +342,172 @@ fn the_comparison_never_picks_a_case_variant_of_a_duplicate() {
     }
 }
 
+fn change_part(files: &mut Parts, name: &str, from: &str, to: &str) {
+    let (_, bytes) = files.iter_mut().find(|(path, _)| path == name).unwrap();
+    let xml = std::str::from_utf8(bytes).unwrap();
+    assert!(xml.contains(from), "{name}: {from}");
+    *bytes = xml.replacen(from, to, 1).into_bytes();
+}
+
 #[test]
-fn an_unchecked_style_encoding_is_not_a_damaged_part() {
+fn the_comparison_checks_only_requested_headers_and_footers_for_absence() {
+    for (absent, count) in [
+        ("word/header1.xml", 1),
+        ("word/footer1.xml", 1),
+        ("both", 2),
+        ("unused", 0),
+        ("no links", 2),
+    ] {
+        let mut files = office::docx().parts;
+        if absent == "unused" {
+            change_part(
+                &mut files,
+                "word/document.xml",
+                r#"<w:footerReference w:type="default" r:id="rId2"/>"#,
+                "",
+            );
+        }
+        files.retain(|(name, _)| match absent {
+            "both" => !matches!(name.as_str(), "word/header1.xml" | "word/footer1.xml"),
+            "unused" => name != "word/footer1.xml",
+            "no links" => name != "word/_rels/document.xml.rels",
+            _ => name != absent,
+        });
+        let result = with_parts(Kind::Docx, files);
+        assert!(result.text.contains("Headingword"));
+        let damaged = result.missing.iter().find_map(|missing| match missing {
+            Missing::DamagedParts { count } => Some(*count),
+            _ => None,
+        });
+        assert_eq!(damaged.unwrap_or_default(), count, "{absent}");
+    }
+}
+
+#[test]
+fn a_damaged_character_reference_is_still_damage_in_a_footer() {
+    let mut files = office::docx().parts;
+    change_part(&mut files, "word/footer1.xml", "Footerword", "R&bad;D");
+    let result = with_parts(Kind::Docx, files);
+    assert!(result.missing.contains(&Missing::DamagedParts { count: 1 }));
+}
+
+#[test]
+fn an_uncertain_footer_cannot_hide_a_missing_header() {
+    for link in [
+        r#"TargetMode="External" Target="footer1.xml""#,
+        r#"Target="header1.xml""#,
+    ] {
+        let mut files = office::docx().parts;
+        files.retain(|(name, _)| name != "word/header1.xml");
+        change_part(
+            &mut files,
+            "word/_rels/document.xml.rels",
+            r#"Target="footer1.xml""#,
+            link,
+        );
+        let result = with_parts(Kind::Docx, files);
+        assert!(result.missing.contains(&Missing::NotCompared), "{link}");
+        assert!(
+            result.missing.contains(&Missing::DamagedParts { count: 1 }),
+            "{link}"
+        );
+    }
+}
+
+#[test]
+fn the_comparison_never_follows_an_external_or_ambiguous_relationship() {
+    for (target, uncertain) in [
+        (r#"Target="/word/footer1.xml""#, false),
+        (r#"Target="../word/./footer1.xml""#, false),
+        (r#"Target="footer&#49;.xml""#, false),
+        (r#"TargetMode="External" Target="footer1.xml""#, true),
+        (r#"Target="https://example.test/word/footer1.xml""#, true),
+        (r#"Target="../../word/footer1.xml""#, true),
+        (r#"Target="header1.xml""#, true),
+    ] {
+        let mut files = office::docx().parts;
+        change_part(
+            &mut files,
+            "word/_rels/document.xml.rels",
+            r#"Target="footer1.xml""#,
+            target,
+        );
+        let result = with_parts(Kind::Docx, files);
+        assert_eq!(
+            result.missing.contains(&Missing::NotCompared),
+            uncertain,
+            "{target}"
+        );
+        assert!(
+            !result
+                .missing
+                .iter()
+                .any(|m| matches!(m, Missing::DamagedParts { .. })),
+            "{target}"
+        );
+    }
+}
+
+#[test]
+fn the_comparison_checks_attributes_in_word_headers_and_footers() {
+    for (name, tag, change) in [
+        ("word/footer1.xml", "<w:ftr ", "<w:ftr broken "),
+        ("word/header1.xml", "<w:hdr ", "<w:hdr a='one' a='two' "),
+        ("word/footer1.xml", "<w:p>", "<w:p><w:r bad/>"),
+        ("word/header1.xml", "<w:hdr ", "<w:hdr a='one&bad;' "),
+    ] {
+        let mut files = office::docx().parts;
+        change_part(&mut files, name, tag, change);
+        let result = with_parts(Kind::Docx, files);
+        assert!(
+            result.missing.contains(&Missing::DamagedParts { count: 1 }),
+            "{change}"
+        );
+    }
+}
+
+#[test]
+fn both_byte_orders_of_utf16_contribute_their_words() {
+    for little in [true, false] {
+        let content =
+            "\u{feff}<?xml version='1.0' encoding='UTF-16'?><endnotes><t>Grüße 文 𐐀</t></endnotes>";
+        let bytes: Vec<_> = content
+            .encode_utf16()
+            .flat_map(|unit| {
+                if little {
+                    unit.to_le_bytes()
+                } else {
+                    unit.to_be_bytes()
+                }
+            })
+            .collect();
+        let result = with_extra_part(
+            Kind::Docx,
+            office::docx().parts,
+            "word/endnotes.xml",
+            &bytes,
+        );
+        assert!(!result.missing.contains(&Missing::NotCompared));
+        assert!(result.source.unwrap().contains("Grüße 文 𐐀"));
+    }
+}
+
+#[test]
+fn a_broken_or_contradictory_encoding_is_not_a_complete_comparison() {
+    let wrong = "\u{feff}<?xml version='1.0' encoding='UTF-8'?><styles/>";
+    for bytes in [
+        vec![0xff, 0xfe, 0],
+        vec![0xfe, 0xff, 0xd8, 0x00],
+        wrong.encode_utf16().flat_map(u16::to_le_bytes).collect(),
+        b"<?xml version='1.0' encoding='UTF-16'?><styles/>".to_vec(),
+    ] {
+        let out = with_extra_part(Kind::Docx, office::docx().parts, "word/styles.xml", &bytes);
+        assert!(out.missing.contains(&Missing::NotCompared));
+    }
+}
+
+#[test]
+fn a_utf16_style_sheet_is_checked_without_adding_its_words() {
     let utf16: Vec<_> = "\u{feff}<styles/>"
         .encode_utf16()
         .flat_map(u16::to_le_bytes)
@@ -350,7 +518,7 @@ fn an_unchecked_style_encoding_is_not_a_damaged_part() {
             .iter()
             .any(|loss| matches!(loss, Missing::DamagedParts { .. }))
     );
-    assert!(out.missing.contains(&Missing::NotCompared));
+    assert!(!out.missing.contains(&Missing::NotCompared));
 }
 
 #[test]
