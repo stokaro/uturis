@@ -1,7 +1,8 @@
 use std::num::NonZeroUsize;
 use uturis_base::{Limits, Stop};
 use uturis_office::{
-    Error, Input, Kind, MailLayout, Missing, Recognized, convert, convert_mail, package, recognize,
+    Error, Input, Kind, MailLayout, Missing, Recognized, convert, convert_mail, convert_owned,
+    package, recognize,
 };
 use uturis_test_documents::office::{self, Parts};
 
@@ -49,9 +50,26 @@ fn office_parts_and_bytes_describe_the_same_file() {
             panic!("{kind:?}")
         };
         assert_eq!(Kind::of(&mime), Some(kind));
-        let out = convert(input, kind).unwrap();
+        // A caller can keep using convert as a callback for any borrowed input.
+        let run: fn(Input<'_>, Kind) -> uturis_office::Result<uturis_office::Converted> = convert;
+        let out = run(input, kind).unwrap();
         assert!(out.pdfs[0].starts_with(b"%PDF-"));
         assert!(!out.text.is_empty());
+
+        let parts = package::Package::open(&directory, package::Budget::default(), &stop).unwrap();
+        let owned = Input::from_vec(bytes, &Limits::default(), &stop)
+            .unwrap()
+            .with_parts(&parts);
+        assert_eq!(
+            recognize(owned.as_borrowed()).unwrap(),
+            Some(Recognized::Type(mime))
+        );
+        let other = convert_owned(owned, kind).unwrap();
+        assert_eq!(other.text, out.text, "{kind:?}");
+        assert_eq!(other.shown, out.shown, "{kind:?}");
+        assert_eq!(other.source, out.source, "{kind:?}");
+        assert_eq!(other.missing, out.missing, "{kind:?}");
+        assert!(other.pdfs == out.pdfs, "{kind:?}");
     }
 }
 #[test]
@@ -64,10 +82,19 @@ fn bounded_and_damaged_inputs() {
         Input::new(data, &limits, &stop),
         Err(Error::Limit(_))
     ));
+    assert!(matches!(
+        Input::from_vec(data.to_vec(), &limits, &stop),
+        Err(Error::Limit(_))
+    ));
+    let owned = Input::from_vec(data.to_vec(), &Limits::default(), &stop).unwrap();
     let input = Input::new(data, &Limits::default(), &stop).unwrap();
     assert!(convert(input, Kind::Docx).is_err());
     assert!(convert_mail(input, MailLayout::default(), &jiff::tz::TimeZone::UTC).is_err());
     stop.stop();
+    assert!(matches!(
+        convert_owned(owned, Kind::Pptx),
+        Err(Error::Limit(uturis_base::Error::Stopped))
+    ));
     assert!(matches!(
         convert(input, Kind::Docx),
         Err(Error::Limit(uturis_base::Error::Stopped))
@@ -84,6 +111,10 @@ fn a_preview_tells_the_caller_about_later_pages() {
             .contains(&Missing::LastPagesOnlyInText { most: 1 })
     );
     assert!(out.text.contains("Second"));
+    let owned = Input::from_vec(data.to_vec(), &Limits::default(), &stop).unwrap();
+    let preview = convert_owned(owned.first_pages(NonZeroUsize::MIN), Kind::Rtf).unwrap();
+    assert_eq!(preview.missing, out.missing);
+    assert_eq!(preview.text, out.text);
 }
 
 #[test]

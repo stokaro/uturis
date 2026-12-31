@@ -8,9 +8,14 @@ use deckcraft_model::{Comment, Presentation, Shape, ShapeKind, TextBody};
 use super::unreadable;
 use crate::{Converted, Damage, Error, Kind, Missing, Result};
 
-pub fn convert(file: crate::Input<'_>, kind: Kind) -> Result<Converted> {
-    let content = file.bytes;
-    let (mut presentation, lost, has_warnings) = if kind == Kind::Ppt {
+pub struct Talk {
+    presentation: Presentation,
+    lost: Vec<String>,
+    has_warnings: bool,
+}
+
+pub fn read(content: &[u8], kind: Kind) -> Result<Talk> {
+    let (presentation, lost, has_warnings) = if kind == Kind::Ppt {
         let imported = deckcraft_ppt::import_checked(content);
         let (presentation, lost) = imported.map_err(|error| match error {
             deckcraft_ppt::PptError::Encrypted => Error::Password,
@@ -27,7 +32,19 @@ pub fn convert(file: crate::Input<'_>, kind: Kind) -> Result<Converted> {
             deckcraft_pptx::import_report(content).map_err(unreadable)?;
         (presentation, lost, !warnings.is_empty())
     };
-    // The photos are in the presentation too, and the PDF file needs the memory.
+    Ok(Talk {
+        presentation,
+        lost,
+        has_warnings,
+    })
+}
+
+pub fn draw(file: crate::Drawing<'_>, talk: Talk) -> Result<Converted> {
+    let Talk {
+        mut presentation,
+        lost,
+        has_warnings,
+    } = talk;
     file.stop.check()?;
     let empty_dates = keep_dates(&mut presentation);
     let mut missing = missing(&presentation, &lost, has_warnings);
@@ -231,7 +248,7 @@ fn add(shape: &Shape, lines: &mut Vec<String>) {
 pub(super) fn preview(
     part: &Presentation,
     left: &mut usize,
-    file: crate::Input<'_>,
+    file: crate::Drawing<'_>,
     missing: &mut Vec<Missing>,
 ) -> Result<Option<Vec<u8>>> {
     file.stop.check()?;

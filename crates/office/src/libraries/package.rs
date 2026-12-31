@@ -9,7 +9,7 @@ pub struct Package<'a> {
     recover_parts: bool,
 }
 impl<'a> Package<'a> {
-    pub fn open(file: crate::Input<'a>) -> Option<Self> {
+    pub fn open<B>(file: crate::Input<'a, B>) -> Option<Self> {
         Some(Self {
             parts: file.package?,
             stop: file.stop,

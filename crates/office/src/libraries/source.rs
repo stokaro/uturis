@@ -20,21 +20,22 @@ pub struct Source {
     pub missing: Vec<Missing>,
 }
 
+pub fn binary_slides(bytes: &[u8]) -> Source {
+    let text = old_slides::words(bytes);
+    let missing = Vec::from_iter(text.is_none().then_some(Missing::NotCompared));
+    let text = text.unwrap_or_default();
+    Source { text, missing }
+}
+
 /// Nothing for a format that has no comparison, for example a table of Excel.
 ///
 /// The libraries read a damaged part up to the damage, and most of them do not
 /// say so. So such a part is a loss of its own.
-pub fn read(file: crate::Input<'_>, kind: Kind) -> Option<Source> {
+pub fn read(file: crate::Drawing<'_>, kind: Kind) -> Option<Source> {
     let has_words = match kind {
         Kind::Docx => is_part_of_text,
         Kind::Pptx => is_part_of_slides,
         Kind::Odt | Kind::Ods | Kind::Odp | Kind::Odg => |name: &str| name == "content.xml",
-        Kind::Ppt => {
-            let text = old_slides::words(file.bytes);
-            let missing = Vec::from_iter(text.is_none().then_some(Missing::NotCompared));
-            let text = text.unwrap_or_default();
-            return Some(Source { text, missing });
-        }
         _ => return None,
     };
     // ArcForge is stricter than the libraries, for example about a file with a
