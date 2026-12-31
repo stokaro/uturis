@@ -149,8 +149,8 @@ pub enum Missing {
     Words(Names),
     WordsOnlyInText(Names),
     WordsOnlyOnPages(Names),
-    /// Inserted documents, 3D scenes, form fields, videos and others on a page of
-    /// an OpenDocument file.
+    /// Objects without a page representation, including embedded documents
+    /// and diagrams without a preview, 3D scenes, form fields and videos.
     Objects {
         count: u64,
     },

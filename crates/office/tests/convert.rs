@@ -350,6 +350,201 @@ fn change_part(files: &mut Parts, name: &str, from: &str, to: &str) {
 }
 
 #[test]
+fn report_objects_without_their_own_picture() {
+    let diagram = r#"<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/diagram"><dgm:relIds xmlns:dgm="http://schemas.openxmlformats.org/drawingml/2006/diagram" r:dm="rId90"/></a:graphicData></a:graphic>"#;
+    let book = r#"<o:OLEObject xmlns:o="urn:schemas-microsoft-com:office:office" Type="Embed" r:id="rId91"/>"#;
+    let picture =
+        r#"<v:shape xmlns:v="urn:schemas-microsoft-com:vml"><v:imagedata r:id="rId5"/></v:shape>"#;
+    let slide_picture = r#"<p:pic><p:blipFill><a:blip r:embed="rId3"/></p:blipFill></p:pic>"#;
+    let slide_book = r#"<p:oleObj r:id="rId91"><p:embed/>"#;
+    let fallback = |drawing: &str, image: &str| {
+        format!(
+            r#"<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice Requires="a">{drawing}</mc:Choice><mc:Fallback>{image}</mc:Fallback></mc:AlternateContent>"#
+        )
+    };
+    let other = book.replace("rId91", "rId92");
+    let pair = format!("<w:object>{picture}{book}</w:object><w:object>{other}</w:object>");
+    let other_slide = slide_book.replace("rId91", "rId92");
+    let slides = format!("{slide_book}{slide_picture}</p:oleObj>{other_slide}</p:oleObj>");
+    for (kind, section, count) in [
+        (Kind::Docx, fallback(&pair, ""), 1),
+        (
+            Kind::Docx,
+            fallback(
+                &pair,
+                &format!("<w:object>{picture}{other}</w:object><w:object>{book}</w:object>"),
+            ),
+            0,
+        ),
+        (Kind::Docx, fallback(&pair, &pair), 1),
+        (Kind::Pptx, fallback(&slides, ""), 1),
+        (Kind::Pptx, fallback(&slides, &slides), 1),
+        (
+            Kind::Docx,
+            format!("<w:object>{}{book}</w:object>", fallback(picture, picture)),
+            0,
+        ),
+        (
+            Kind::Pptx,
+            format!(
+                "{slide_book}{}</p:oleObj>",
+                fallback(slide_picture, slide_picture)
+            ),
+            0,
+        ),
+        (
+            Kind::Docx,
+            r#"<w:object><w:objectEmbed r:id="doc"/></w:object>"#.to_owned(),
+            1,
+        ),
+        (
+            Kind::Docx,
+            format!("<w:object>{book}</w:object><w:object>{book}</w:object>"),
+            2,
+        ),
+        (
+            Kind::Docx,
+            fallback(
+                &format!("<w:object>{book}</w:object>"),
+                &format!("<w:object>{picture}{book}</w:object>"),
+            ),
+            0,
+        ),
+        (
+            Kind::Docx,
+            fallback(
+                &format!("<w:object>{book}</w:object>"),
+                &format!("<w:object>{book}</w:object>"),
+            ),
+            1,
+        ),
+        (
+            Kind::Docx,
+            format!("<w:object>{picture}{book}</w:object>"),
+            0,
+        ),
+        (
+            Kind::Docx,
+            format!(
+                "<w:object>{}{book}</w:object>",
+                picture.replace("rId5", "rId1")
+            ),
+            1,
+        ),
+        (
+            Kind::Docx,
+            format!("<w:object>{}</w:object>", book.replace("Embed", "Link")),
+            0,
+        ),
+        (
+            Kind::Docx,
+            format!("<w:del><w:object>{book}</w:object></w:del>"),
+            0,
+        ),
+        (
+            Kind::Docx,
+            format!("<w:drawing><wp:inline>{diagram}</wp:inline></w:drawing>"),
+            1,
+        ),
+        (
+            Kind::Docx,
+            fallback(
+                &format!("<w:drawing><wp:inline>{diagram}</wp:inline></w:drawing>"),
+                picture,
+            ),
+            0,
+        ),
+        (
+            Kind::Pptx,
+            fallback(
+                &format!("{slide_book}</p:oleObj>"),
+                &format!("{slide_book}{slide_picture}</p:oleObj>"),
+            ),
+            0,
+        ),
+        (
+            Kind::Pptx,
+            fallback(
+                &format!("{slide_book}</p:oleObj>"),
+                &format!("{slide_book}</p:oleObj>"),
+            ),
+            1,
+        ),
+        (
+            Kind::Pptx,
+            format!("{slide_book}</p:oleObj>{slide_picture}"),
+            1,
+        ),
+        (
+            Kind::Pptx,
+            fallback(
+                &format!("<p:graphicFrame>{diagram}</p:graphicFrame>"),
+                &slide_picture.replace("rId3", "absent"),
+            ),
+            1,
+        ),
+        (
+            Kind::Pptx,
+            fallback(
+                &format!("<p:graphicFrame>{diagram}</p:graphicFrame>"),
+                slide_picture,
+            ) + &format!("<p:graphicFrame>{diagram}</p:graphicFrame>"),
+            1,
+        ),
+        (
+            Kind::Pptx,
+            format!("{slide_book}{slide_picture}</p:oleObj>"),
+            0,
+        ),
+        (
+            Kind::Pptx,
+            format!("{slide_book}<p:pic><a:blip r:link=\"rId3\"/></p:pic></p:oleObj>"),
+            1,
+        ),
+        (
+            Kind::Pptx,
+            format!("<p:graphicFrame>{diagram}</p:graphicFrame>"),
+            1,
+        ),
+        (
+            Kind::Pptx,
+            fallback(
+                &format!("<p:graphicFrame>{diagram}</p:graphicFrame>"),
+                slide_picture,
+            ),
+            0,
+        ),
+    ] {
+        let (mut parts, name, anchor, xml) = if kind == Kind::Docx {
+            (
+                office::docx().parts,
+                "word/document.xml",
+                "<w:sectPr>",
+                format!("<w:p><w:r>{section}</w:r></w:p>"),
+            )
+        } else {
+            (
+                office::pptx().parts,
+                "ppt/slides/slide1.xml",
+                "</p:spTree>",
+                section.clone(),
+            )
+        };
+        change_part(&mut parts, name, anchor, &format!("{xml}{anchor}"));
+        let out = with_parts(kind, parts);
+        let objects = out
+            .missing
+            .iter()
+            .filter_map(|item| match item {
+                Missing::Objects { count } => Some(*count),
+                _ => None,
+            })
+            .sum::<u64>();
+        assert_eq!(objects, count, "{section}: {:?}", out.missing);
+    }
+}
+
+#[test]
 fn the_comparison_checks_only_requested_headers_and_footers_for_absence() {
     for (absent, count) in [
         ("word/header1.xml", 1),

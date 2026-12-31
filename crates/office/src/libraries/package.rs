@@ -20,6 +20,9 @@ impl<'a> Package<'a> {
     pub fn names(&self) -> Vec<String> {
         self.parts.names()
     }
+    pub fn contains(&self, name: &str) -> bool {
+        self.parts.contains(name)
+    }
     pub fn size(&self, name: &str) -> Option<u64> {
         self.parts.size(name)
     }

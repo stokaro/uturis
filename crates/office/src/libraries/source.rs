@@ -1,5 +1,6 @@
 //! Reads the words of a file without the libraries, to find what they lose.
 
+mod preview;
 mod word;
 mod xml;
 
@@ -54,6 +55,7 @@ pub fn read(file: crate::Drawing<'_>, kind: Kind) -> Option<Source> {
     let (parts, mut is_compared) = comparison_parts(file.package?, kind, has_words);
     let mut references = word::References::default();
     let mut damaged = 0;
+    let mut objects = 0;
     for (name, has_words) in parts {
         // This is a second, optional reading. Do not request a part that
         // cannot fit in the remaining comparison budget.
@@ -76,6 +78,10 @@ pub fn read(file: crate::Drawing<'_>, kind: Kind) -> Option<Source> {
         };
         if kind == Kind::Docx && name.eq_ignore_ascii_case("word/document.xml") {
             is_compared &= references.collect(&content).is_some();
+        }
+        match preview::missing(kind, name, &content, &package, &mut left) {
+            Some(absent) => objects += absent,
+            None => is_compared = false,
         }
         let is_whole = if has_words {
             words.read(&content)
@@ -102,6 +108,9 @@ pub fn read(file: crate::Drawing<'_>, kind: Kind) -> Option<Source> {
         None => is_compared = false,
     }
     let mut missing = Vec::new();
+    if objects > 0 {
+        missing.push(Missing::Objects { count: objects });
+    }
     if damaged > 0 {
         missing.push(Missing::DamagedParts { count: damaged });
     }
