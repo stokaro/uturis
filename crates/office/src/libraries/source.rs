@@ -1,5 +1,6 @@
 //! Reads the words of a file without the libraries, to find what they lose.
 
+mod linked;
 mod preview;
 mod word;
 mod xml;
@@ -56,6 +57,7 @@ pub fn read(file: crate::Drawing<'_>, kind: Kind) -> Option<Source> {
     let mut references = word::References::default();
     let mut damaged = 0;
     let mut objects = 0;
+    let mut outside = 0;
     for (name, has_words) in parts {
         // This is a second, optional reading. Do not request a part that
         // cannot fit in the remaining comparison budget.
@@ -67,9 +69,8 @@ pub fn read(file: crate::Drawing<'_>, kind: Kind) -> Option<Source> {
         let Some(content) = package.read(name, left) else {
             if word_part {
                 damaged += 1;
-            } else {
-                is_compared = false;
             }
+            is_compared = false;
             continue;
         };
         let Some(content) = xml::decode(content, &mut left) else {
@@ -78,6 +79,12 @@ pub fn read(file: crate::Drawing<'_>, kind: Kind) -> Option<Source> {
         };
         if kind == Kind::Docx && name.eq_ignore_ascii_case("word/document.xml") {
             is_compared &= references.collect(&content).is_some();
+        }
+        if kind == Kind::Odt && has_words {
+            match linked::linked(&content) {
+                Some(count) => outside += count,
+                None => is_compared = false,
+            }
         }
         match preview::missing(kind, name, &content, &package, &mut left) {
             Some(absent) => objects += absent,
@@ -117,7 +124,10 @@ pub fn read(file: crate::Drawing<'_>, kind: Kind) -> Option<Source> {
     if !is_compared {
         missing.push(Missing::NotCompared);
     }
-    let mut not_drawn = Names::default();
+    let mut not_drawn = Names {
+        count: outside,
+        names: Vec::new(),
+    };
     let is_of_pages = matches!(kind, Kind::Ods | Kind::Odp | Kind::Odg);
     if is_of_pages {
         // The reader of these files has its own list.

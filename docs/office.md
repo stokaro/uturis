@@ -49,7 +49,9 @@ count. The comparison never fetches a relationship target. An external
 target or an ambiguous relationship leaves the comparison incomplete.
 The converter checks the root, element boundaries and attributes of the
 usual headers, footers and `word/styles.xml`. It does not interpret
-individual styles or count style names as document words.
+individual styles or count style names as document words. If a package
+reader cannot supply one of these parts, the report includes both the
+damage count and `Missing::NotCompared`.
 
 In the main Word document and on PowerPoint slides, `Missing::Objects`
 counts embedded documents and SmartArt diagrams without a preview.
@@ -62,6 +64,20 @@ if it needs more than 64 nested object and alternate content frames or
 more than 4,096 relationships or tracked references in the part.
 A diagram outside an object or alternate content block adds directly
 to the count and does not need a slot in the reference table.
+
+For a presentation, `Missing::Pictures` counts the placeholders the
+renderer draws for unreadable pictures on the exported pages. This also
+covers a linked picture without a usable local copy. The count is per
+drawing. A shadow or reflection adds no extra count. The same picture
+on two pages can count twice. The renderer
+does not fetch linked images or decode a photo again to check it.
+
+In an OpenDocument letter the comparison also counts frames with an outside
+picture link and no local alternative. It keeps no address. A frame can
+have an inline image, an embedded object or a local picture instead. This
+check inspects the references in content.xml. It cannot verify the pixels.
+If the scan exceeds 256 levels of elements, 1,024 attributes per image or
+4,096 bytes in an address, the report marks the comparison incomplete.
 
 Only `Limits::input_bytes` bounds this input. The package budget applies to
 the adapter. ArtCraft also parses the original bytes itself. With a package, conversion checks declared XML and relationship sizes
@@ -87,6 +103,11 @@ and set publish to false. Keep the original crate names as dependency aliases.
   Inline stash tests assert that warnings are empty without printing them.
 * DeckCraft fonts takes the font from last-font. Its text and render crates
   must share that database type. Use craft-font-catalog and craft-text directly to avoid bringing in the application behavior and UI macros. Keep the font build script.
+  In the render crate keep the counter in `paint::missing` and the export
+  of `count_missing_pictures`. The slide writer measures placeholders on
+  the thread that paints the pages. A process-wide counter would mix
+  unrelated exports. Keep the `draw_effect` call around shadows and
+  reflections in `renderer.rs` to avoid counting the same picture again.
 * For Craft PDF, keep only the writer (`src/write.rs` and `src/write/print.rs`),
   link checks (`src/link.rs`), their module declarations, the two writer
   dependencies and the notices. Omit the optional SVG writer. The office
