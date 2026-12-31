@@ -25,8 +25,10 @@ struct Table {
     missing: Vec<Missing>,
 }
 
-pub fn convert(file: crate::Input<'_>, kind: Kind) -> Result<Converted> {
-    let mut table = read(file.bytes.to_vec(), kind)?;
+pub fn convert(file: crate::Drawing<'_>, bytes: impl AsRef<[u8]>, kind: Kind) -> Result<Converted> {
+    let mut table = read(bytes.as_ref(), kind)?;
+    drop(bytes);
+    file.stop.check()?;
     widen(&mut table.workbook, table.spans.as_deref());
     let options = PrintOptions {
         all_sheets: true,
@@ -37,16 +39,14 @@ pub fn convert(file: crate::Input<'_>, kind: Kind) -> Result<Converted> {
     draw(&mut table.workbook, &pages, &table.texts, table.missing)
 }
 
-/// The file leaves the memory here. Its pictures are in the workbook too, and the pages
-/// need the room.
-fn read(content: Vec<u8>, kind: Kind) -> Result<Table> {
-    match gridcraft_xlsx::sniff(&content) {
+fn read(content: &[u8], kind: Kind) -> Result<Table> {
+    match gridcraft_xlsx::sniff(content) {
         Format::Encrypted => return Err(Error::Password),
         Format::LegacyBinary => return Err(unreadable("it has no workbook")),
         Format::Xls => {}
         // GridCraft takes a file without a known form for a list of values.
         _ if kind == Kind::Xls => {
-            return Err(match &content[..] {
+            return Err(match content {
                 // The first record of Excel 2, 3 and 4.
                 [0x09, 0 | 2 | 4, ..] => Error::TooOld,
                 _ => unreadable("it has no workbook"),
@@ -59,11 +59,11 @@ fn read(content: Vec<u8>, kind: Kind) -> Result<Table> {
         _ => "file.xlsx",
     };
     // GridCraft refuses a file with names of sheets that Excel does not allow.
-    let renamed = (kind == Kind::Xls).then(|| uturis_old_sheets::with_allowed_names(&content));
+    let renamed = (kind == Kind::Xls).then(|| uturis_old_sheets::with_allowed_names(content));
     let renamed = renamed.flatten();
     // It keeps the results that the formulas have in the file.
     let (mut workbook, lost) =
-        gridcraft_engine::io::open_bytes(name, renamed.as_deref().unwrap_or(&content))
+        gridcraft_engine::io::open_bytes(name, renamed.as_deref().unwrap_or(content))
             .map_err(refused)?;
     drop(renamed);
     let mut sentences = lost;
@@ -71,13 +71,13 @@ fn read(content: Vec<u8>, kind: Kind) -> Result<Table> {
     let mut spans = None;
     let mut missing = match kind {
         Kind::Xlsx => {
-            let (missing, found) = cells::complete(&content, &mut workbook);
+            let (missing, found) = cells::complete(content, &mut workbook);
             spans = Some(found);
             missing
         }
         Kind::Xls => {
             sentences.retain(|sentence| !old_sheets::is_known(sentence));
-            let rest = old_sheets::complete(&content, &mut workbook);
+            let rest = old_sheets::complete(content, &mut workbook);
             texts = rest.texts;
             rest.missing
         }
@@ -395,7 +395,7 @@ fn headers_and_footers(sheet: &Sheet) -> Vec<String> {
 }
 
 pub(super) fn limit(
-    file: crate::Input<'_>,
+    file: crate::Drawing<'_>,
     layouts: &mut [SheetLayout],
     missing: &mut Vec<Missing>,
 ) -> Result<()> {

@@ -76,7 +76,7 @@ pub fn convert(file: crate::Input<'_>) -> Result<Converted> {
         text.push(slides::text(part, false));
         shown.push(slides::text(part, true));
         missing.extend(slides::missing(part, &[], false));
-        if let Some(pdf) = slides::preview(part, &mut left, file, &mut missing)? {
+        if let Some(pdf) = slides::preview(part, &mut left, file.drawing(), &mut missing)? {
             pdfs.push(pdf);
         }
     }

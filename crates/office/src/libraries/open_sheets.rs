@@ -27,7 +27,7 @@ pub fn convert(file: crate::Input<'_>) -> Result<Converted> {
         let most = most as u64;
         missing.push(Missing::LastPagesOnlyInText { most });
     }
-    sheet::limit(file, &mut layouts, &mut missing)?;
+    sheet::limit(file.drawing(), &mut layouts, &mut missing)?;
     sheet::draw(&mut read.workbook, &layouts, &read.texts, missing)
 }
 

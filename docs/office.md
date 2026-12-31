@@ -1,10 +1,22 @@
 # Office and mail
 
-Use `Input::new` with a slice or the result of `read_file`. Attach the
-directory of the same document with `with_parts` for Office Open XML and
-OpenDocument. The application supplies the package engine and enforces the
-budget while decompressing each part. ArtCraft also reads the original bytes
-for the formats it supports. Neither path needs ArcForge in this workspace.
+Use `Input::new` to borrow a slice or `Input::from_vec` to give the converter
+a buffer, for example the result of `read_file`. Both check the input size.
+For Office Open XML and OpenDocument, attach the directory of the same
+document with `with_parts`. The application supplies the package engine and
+enforces the budget while decompressing each part.
+
+| Kind | What to give the converter |
+| --- | --- |
+| DOCX, XLSX, PPTX (including PPSX), ODT | All bytes and the directory |
+| ODS, ODP, ODG | The directory alone. An empty slice works for conversion. Keep the first eight bytes for recognition. |
+| DOC, XLS, PPT, RTF, mail | All bytes |
+
+Use `as_borrowed` for an inspection such as recognition before passing the
+owned input to `convert_owned`. For XLS, XLSX, PPT and PPTX, conversion releases
+the owned buffer after import, before drawing. The comparison for binary
+PowerPoint reads the words first. For large files, let the directory read
+parts from disk so it does not keep another copy in memory.
 
 Call `recognize` and `properties` for the type and the properties, including
 dates. Use `convert` for the PDF files, text and typed losses. Use `convert_mail`

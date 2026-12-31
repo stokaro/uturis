@@ -314,7 +314,21 @@ pub type Result<T> = std::result::Result<T, Error>;
 ///
 /// The file is damaged, is no file of this kind, is too old, or needs a
 /// password.
-pub fn convert(file: crate::Input<'_>, kind: Kind) -> Result<Converted> {
+pub fn convert(file: Input<'_>, kind: Kind) -> Result<Converted> {
+    convert_input(file, kind)
+}
+
+/// Reads a file and draws it. The converter owns the buffer and can free it
+/// before drawing the pages of a presentation or a spreadsheet.
+///
+/// # Errors
+///
+/// The same errors as [`convert`].
+pub fn convert_owned(file: Input<'_, Vec<u8>>, kind: Kind) -> Result<Converted> {
+    convert_input(file, kind)
+}
+
+fn convert_input(file: Input<'_, impl AsRef<[u8]>>, kind: Kind) -> Result<Converted> {
     if let Some(package) = file.package {
         package.check_xml(file.stop).map_err(Error::Package)?;
     }
@@ -398,26 +412,43 @@ impl Kind {
     }
 }
 
-/// Borrow a document and, for package formats, a directory of its parts.
+/// The document can be borrowed or owned. Its package directory is borrowed.
 /// The application sets hard process limits around third-party layout calls.
 #[derive(Clone, Copy)]
-pub struct Input<'a> {
-    bytes: &'a [u8],
+pub struct Input<'a, B = &'a [u8]> {
+    bytes: B,
     package: Option<&'a package::Package<'a>>,
     pages: usize,
     stop: &'a Stop,
     failure: Option<&'a RefCell<Option<package::Failure>>>,
     recover_parts: bool,
 }
+/// Keep the package, limits and stop handle after releasing the input bytes.
+type Drawing<'a> = Input<'a, ()>;
+
 impl<'a> Input<'a> {
     /// Reject oversized inputs before parsing. The default renders all pages.
     pub fn new(bytes: &'a [u8], limits: &Limits, stop: &'a Stop) -> Result<Self> {
+        Self::checked(bytes, limits, stop)
+    }
+}
+
+impl<'a> Input<'a, Vec<u8>> {
+    /// Give the converter the buffer so it can free it before drawing slides and sheets.
+    pub fn from_vec(bytes: Vec<u8>, limits: &Limits, stop: &'a Stop) -> Result<Self> {
+        Self::checked(bytes, limits, stop)
+    }
+}
+
+impl<'a, B: AsRef<[u8]>> Input<'a, B> {
+    fn checked(bytes: B, limits: &Limits, stop: &'a Stop) -> Result<Self> {
         stop.check()?;
-        if bytes.len() as u64 > limits.input_bytes {
+        let size = bytes.as_ref().len() as u64;
+        if size > limits.input_bytes {
             return Err(uturis_base::Error::Limit {
                 kind: LimitKind::InputBytes,
                 most: limits.input_bytes,
-                needed: Some(bytes.len() as u64),
+                needed: Some(size),
             }
             .into());
         }
@@ -430,6 +461,27 @@ impl<'a> Input<'a> {
             stop,
         })
     }
+    /// Inspect the file without giving up its buffer.
+    #[must_use]
+    pub fn as_borrowed(&self) -> Input<'_> {
+        self.with_bytes(self.bytes.as_ref())
+    }
+
+    fn drawing(&self) -> Drawing<'a> {
+        self.with_bytes(())
+    }
+
+    fn with_bytes<C>(&self, bytes: C) -> Input<'a, C> {
+        Input {
+            bytes,
+            package: self.package,
+            pages: self.pages,
+            stop: self.stop,
+            failure: self.failure,
+            recover_parts: self.recover_parts,
+        }
+    }
+
     #[must_use]
     pub fn with_parts(mut self, package: &'a package::Package<'a>) -> Self {
         self.package = Some(package);
@@ -441,9 +493,12 @@ impl<'a> Input<'a> {
         self.pages = pages.get();
         self
     }
+}
+
+impl<B> Input<'_, B> {
     // Some upstream readers can only return None for an unreadable part.
     // Keep the first cause for this operation, without poisoning later reads.
-    fn run<T>(self, work: impl FnOnce(Input<'_>) -> Result<T>) -> Result<T> {
+    fn run<T>(self, work: impl FnOnce(Input<'_, B>) -> Result<T>) -> Result<T> {
         self.stop.check()?;
         let failure = RefCell::new(None);
         let result = work(Input {
