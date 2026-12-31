@@ -24,6 +24,14 @@ prevent the comparison. Other parts can still be read. A password,
 cancellation, timeout or exceeded budget stops conversion. An unreadable
 required part can leave the converter without a document.
 
+The comparison recognizes text parts by name regardless of ASCII case. It
+reads a part by its exact name. Two spellings of the same text part, a
+rejected name such as `/word/document.xml` or XML outside UTF-8 can leave
+the comparison incomplete. Check `Missing::NotCompared`. The converter
+checks the root and element boundaries of Word's `word/styles.xml` and
+reports a broken style sheet in `Missing::DamagedParts`. It does not check
+each individual style or count style names as document words.
+
 Only `Limits::input_bytes` bounds this input. The package budget applies to
 the adapter. ArtCraft also parses the original bytes itself. With a package, conversion checks declared XML and relationship sizes
 before layout. The adapter must enforce real sizes while reading. A small input can require much more memory during layout. Use a

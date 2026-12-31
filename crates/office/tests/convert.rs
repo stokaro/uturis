@@ -222,6 +222,134 @@ fn declared_xml_sizes_are_checked_before_layout() {
     }
 }
 
+fn with_extra_part(
+    kind: Kind,
+    mut files: Parts,
+    name: &str,
+    data: &[u8],
+) -> uturis_office::Converted {
+    files.push((name.into(), data.to_vec()));
+    let bytes = office::pack(&files);
+    let directory = Directory(files);
+    let stop = Stop::new();
+    let parts = package::Package::open(&directory, package::Budget::default(), &stop).unwrap();
+    let input = Input::new(&bytes, &Limits::default(), &stop)
+        .unwrap()
+        .with_parts(&parts);
+    let output = convert(input, kind).unwrap();
+    assert!(output.pdfs[0].starts_with(b"%PDF-"));
+    assert!(!output.text.is_empty());
+    output
+}
+
+#[test]
+fn the_comparison_reads_the_actual_spelling_of_each_text_part() {
+    for (kind, example, name) in [
+        (Kind::Docx, office::docx(), "WoRd/EndNotes2.XmL"),
+        (
+            Kind::Pptx,
+            office::pptx(),
+            "PPT/NotesSlides/notesslide8.XML",
+        ),
+    ] {
+        let out = with_extra_part(kind, example.parts, name, b"<t>Missingwords</t>");
+        assert!(
+            out.source.as_deref().unwrap().contains("Missingwords"),
+            "{name}"
+        );
+        assert!(!out.missing.contains(&Missing::NotCompared));
+    }
+}
+
+#[test]
+fn the_comparison_reports_rejected_text_parts_but_ignores_unrelated_pictures() {
+    for (name, omitted) in [
+        ("/WoRd/Endnotes2.XML", true),
+        (r"\Word\Endnotes5.xml", true),
+        ("word//endnotes5.xml", true),
+        ("WoRD/./EndNotes5.Xml", true),
+        ("/word/HEADER2.xml", true),
+        ("WORD/COMMENTS.xml", true),
+        ("/word/media/picture.png", false),
+    ] {
+        let out = with_extra_part(Kind::Docx, office::docx().parts, name, b"<t>Omitted</t>");
+        assert_eq!(
+            out.missing.contains(&Missing::NotCompared),
+            omitted,
+            "{name}"
+        );
+        assert!(!out.source.unwrap().contains("Omitted"));
+    }
+}
+
+#[test]
+fn the_comparison_never_picks_a_case_variant_of_a_duplicate() {
+    let stop = Stop::new();
+    let files = office::docx().parts;
+    let bytes = office::pack(&files);
+    for position in 0..=2 {
+        // Only the adapter's directory can list exact duplicates.
+        let mut directory = Directory(files.clone());
+        let mut names = vec!["word/endnotes5.xml"; 2];
+        names.insert(position, "WORD/ENDNOTES5.xml");
+        for name in names {
+            directory
+                .0
+                .push((name.into(), b"<t>Unrendered</t>".to_vec()));
+        }
+        let parts = package::Package::open(&directory, package::Budget::default(), &stop).unwrap();
+        let input = Input::new(&bytes, &Limits::default(), &stop)
+            .unwrap()
+            .with_parts(&parts);
+        let result = convert(input, Kind::Docx).unwrap();
+        assert!(result.missing.contains(&Missing::NotCompared));
+        assert!(!result.source.unwrap().contains("Unrendered"));
+    }
+}
+
+#[test]
+fn an_unchecked_style_encoding_is_not_a_damaged_part() {
+    let utf16: Vec<_> = "\u{feff}<styles/>"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let out = with_extra_part(Kind::Docx, office::docx().parts, "word/styles.xml", &utf16);
+    assert!(
+        !out.missing
+            .iter()
+            .any(|loss| matches!(loss, Missing::DamagedParts { .. }))
+    );
+    assert!(out.missing.contains(&Missing::NotCompared));
+}
+
+#[test]
+fn the_comparison_reports_a_broken_word_style_sheet_without_adding_its_words() {
+    for (xml, count) in [
+        ("<styles><t>Styleword</t></styles>", 0),
+        ("\u{feff}<?xml version=\"1.0\"?><styles/>", 0),
+        ("<styles><t>Styleword</t>", 1),
+        ("<w:styles xmlns:w='urn:word'/>", 0),
+        ("<styles/><styles/>", 1),
+        ("<wrong/>", 1),
+        ("", 1),
+        ("not XML", 1),
+    ] {
+        let out = with_extra_part(
+            Kind::Docx,
+            office::docx().parts,
+            "word/styles.xml",
+            xml.as_bytes(),
+        );
+        assert!(!out.source.unwrap().contains("Styleword"));
+        let damaged = out
+            .missing
+            .iter()
+            .filter(|loss| matches!(loss, Missing::DamagedParts { count: 1 }))
+            .count();
+        assert_eq!(damaged, count, "{xml}");
+    }
+}
+
 #[test]
 fn a_duplicate_part_excluded_from_comparison_is_reported() {
     let stop = Stop::new();

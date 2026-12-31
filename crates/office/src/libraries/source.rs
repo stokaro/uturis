@@ -47,32 +47,34 @@ pub fn read(file: crate::Input<'_>, kind: Kind) -> Option<Source> {
     };
     let mut left = MOST_BYTES;
     let mut words = Words::new(kind);
-    // A name shared by two entries is absent from the unique names below.
-    let mut is_compared = !file.package.is_some_and(|parts| {
-        parts
-            .duplicates()
-            .any(|name| has_words(name) || is_at_the_edge(name, kind))
-    });
+    let (parts, mut is_compared) = comparison_parts(file.package?, kind, has_words);
     let mut damaged = 0;
-    for name in package.names() {
-        let has_words = has_words(&name);
-        if !has_words && !is_at_the_edge(&name, kind) {
-            continue;
-        }
+    for (name, has_words) in parts {
         // This is a second, optional reading. Do not request a part that
         // cannot fit in the remaining comparison budget.
-        if package.size(&name).is_some_and(|size| size > left) {
+        if package.size(name).is_some_and(|size| size > left) {
             is_compared = false;
             continue;
         }
-        let content = package.read(&name, left);
-        let Some(content) = content.and_then(|content| String::from_utf8(content).ok()) else {
-            is_compared = false;
+        let word_styles = kind == Kind::Docx && name.eq_ignore_ascii_case("word/styles.xml");
+        let Some(content) = package.read(name, left) else {
+            if word_styles {
+                damaged += 1;
+            } else {
+                is_compared = false;
+            }
             continue;
         };
         left -= content.len() as u64;
+        // A part may use a different encoding, even if it is valid XML.
+        let Ok(content) = String::from_utf8(content) else {
+            is_compared = false;
+            continue;
+        };
         let is_whole = if has_words {
             words.read(&content)
+        } else if word_styles {
+            complete_styles(&content)
         } else {
             Words::new(kind).read(&content)
         };
@@ -131,11 +133,93 @@ fn has_usual_picture(package: &Package, object: &str) -> bool {
     picture.is_some_and(|picture| !picture.is_empty() && !picture.starts_with(b"VCLMTF"))
 }
 
-/// Headers and footers. A file can have some that no page uses, so nobody looks
-/// for their words. They must only be whole.
-fn is_at_the_edge(name: &str, kind: Kind) -> bool {
+// A rejected path can still identify a gap in the comparison. Ignore
+// redundant separators and current-directory components for reporting
+// only. Never resolve a parent directory or use this key for a read.
+fn comparison_key(name: &str, readable: bool) -> String {
+    if readable {
+        return name.to_ascii_lowercase();
+    }
+    let mut key = String::new();
+    for part in name.split(['/', '\\']) {
+        if matches!(part, "" | ".") {
+            continue;
+        }
+        if !key.is_empty() {
+            key.push('/');
+        }
+        key.push_str(part);
+    }
+    key.make_ascii_lowercase();
+    key
+}
+
+// Match the usual ASCII names without changing the address of a part.
+// Never choose between two spellings or try to open an invalid name.
+fn comparison_parts<'a>(
+    package: &'a crate::package::Package<'_>,
+    kind: Kind,
+    has_words: fn(&str) -> bool,
+) -> (Vec<(&'a str, bool)>, bool) {
+    let mut positions = std::collections::BTreeMap::new();
+    let mut selected = Vec::new();
+    let mut complete = true;
+    for (name, readable) in package.listed_names() {
+        let key = comparison_key(name, readable);
+        let text = has_words(&key);
+        if !text && !check_only(&key, kind) {
+            continue;
+        }
+        // Reserve the spelling even if the package rejected it as a duplicate.
+        complete &= readable;
+        let first = *positions.entry(key).or_insert(selected.len());
+        if first == selected.len() {
+            selected.push(readable.then_some((name, text)));
+        } else {
+            complete = false;
+            selected[first] = None;
+        }
+    }
+    (selected.into_iter().flatten().collect(), complete)
+}
+
+// The style names do not belong in the document text. Check the root and
+// the element boundaries without collecting any words or interpreting styles.
+fn complete_styles(content: &str) -> bool {
+    let mut reader = Reader::from_str(content);
+    let mut depth = 0_usize;
+    let mut root = false;
+    loop {
+        let Ok(event) = reader.read_event() else {
+            return false;
+        };
+        match &event {
+            Event::Start(tag) | Event::Empty(tag) => {
+                if depth == 0 {
+                    if root || tag.local_name().as_ref() != "styles" {
+                        return false;
+                    }
+                    root = true;
+                }
+                depth += usize::from(matches!(event, Event::Start(_)));
+            }
+            Event::End(_) if depth == 0 => return false,
+            Event::End(_) => depth -= 1,
+            Event::Text(text) if depth == 0 && !text.xml10_content().trim().is_empty() => {
+                return false;
+            }
+            Event::GeneralRef(_) | Event::CData(_) if depth == 0 => return false,
+            Event::Eof => return root && depth == 0,
+            _ => {}
+        }
+    }
+}
+
+/// Headers, footers and styles can contain words that no page uses.
+fn check_only(name: &str, kind: Kind) -> bool {
     let is_in_word = |part: &str| part.starts_with("header") || part.starts_with("footer");
     match kind {
+        Kind::Docx if name == "word/styles.xml" => true,
         Kind::Docx => name
             .strip_prefix("word/")
             .is_some_and(|name| name.ends_with(".xml") && is_in_word(name)),
@@ -157,7 +241,7 @@ fn is_part_of_text(name: &str) -> bool {
 fn is_part_of_slides(name: &str) -> bool {
     let parts = [
         "slides/slide",
-        "notesSlides/notesSlide",
+        "notesslides/notesslide",
         "comments/",
         "diagrams/data",
         "charts/chart",
