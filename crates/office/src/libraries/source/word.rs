@@ -99,22 +99,22 @@ fn destination(tag: &BytesStart<'_>, kind: &str) -> Option<String> {
     {
         return None;
     }
-    let name = target(&attribute(tag, "Target")??)?;
+    let name = target(&attribute(tag, "Target")??, "word")?.to_ascii_lowercase();
     if is_margin(&name) && !name.strip_prefix("word/")?.starts_with(kind) {
         return None;
     }
     Some(name)
 }
 
-fn target(value: &str) -> Option<String> {
-    // Resolve only within the package, relative to word/document.xml.
+/// Resolve relative to the owning part. Never leave the package.
+pub(super) fn target(value: &str, folder: &str) -> Option<String> {
     if value.contains([':', '\\', '?', '#', '%']) || value.starts_with("//") {
         return None;
     }
     let mut path = if value.starts_with('/') {
         vec![]
     } else {
-        vec!["word"]
+        folder.split('/').collect()
     };
     for part in value.trim_start_matches('/').split('/') {
         match part {
@@ -126,10 +126,10 @@ fn target(value: &str) -> Option<String> {
             _ => path.push(part),
         }
     }
-    Some(path.join("/").to_ascii_lowercase())
+    Some(path.join("/"))
 }
 
-fn attribute(tag: &BytesStart<'_>, name: &str) -> Option<Option<String>> {
+pub(super) fn attribute(tag: &BytesStart<'_>, name: &str) -> Option<Option<String>> {
     let mut result = None;
     for (index, attr) in tag.attributes().enumerate() {
         if index == 1024 {
@@ -150,7 +150,10 @@ fn attribute(tag: &BytesStart<'_>, name: &str) -> Option<Option<String>> {
     Some(result)
 }
 
-fn elements(text: &str, mut visit: impl FnMut(&BytesStart<'_>) -> Option<()>) -> Option<()> {
+pub(super) fn elements(
+    text: &str,
+    mut visit: impl FnMut(&BytesStart<'_>) -> Option<()>,
+) -> Option<()> {
     let mut reader = Reader::from_str(text);
     loop {
         match reader.read_event().ok()? {

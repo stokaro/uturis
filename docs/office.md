@@ -51,6 +51,18 @@ The converter checks the root, element boundaries and attributes of the
 usual headers, footers and `word/styles.xml`. It does not interpret
 individual styles or count style names as document words.
 
+In the main Word document and on PowerPoint slides, `Missing::Objects`
+counts embedded documents and SmartArt diagrams without a preview.
+The check looks for an image in the object or its fallback. A picture
+elsewhere on the page does not count. The image relationship must name
+an entry in the package. This checks for a stored picture. It cannot say
+whether the picture is intact or how the converter drew it. The comparison
+stops checking previews for the part and reports `Missing::NotCompared`
+if it needs more than 64 nested object and alternate content frames or
+more than 4,096 relationships or tracked references in the part.
+A diagram outside an object or alternate content block adds directly
+to the count and does not need a slot in the reference table.
+
 Only `Limits::input_bytes` bounds this input. The package budget applies to
 the adapter. ArtCraft also parses the original bytes itself. With a package, conversion checks declared XML and relationship sizes
 before layout. The adapter must enforce real sizes while reading. A small input can require much more memory during layout. Use a

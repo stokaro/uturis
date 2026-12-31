@@ -182,6 +182,9 @@ impl<'a> Package<'a> {
             .ok_or(Failure::MissingPart)?
             .ok_or(Failure::DuplicatePart)
     }
+    pub(crate) fn contains(&self, name: &str) -> bool {
+        self.find(name).is_ok()
+    }
     /// Observed or listed size of a unique part, if known.
     pub fn size(&self, name: &str) -> Option<u64> {
         let i = self.find(name).ok()?;
