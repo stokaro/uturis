@@ -86,7 +86,20 @@ pub fn export(presentation: &Presentation) -> Result<Exported> {
 
 /// Draw only the first visible slides, retaining the original slide numbers.
 pub fn export_first(presentation: &Presentation, most: usize) -> Result<Exported> {
-    Queue::run(|queue| write(presentation, queue, most))
+    export_with_picture_count(presentation, most).map(|(exported, _)| exported)
+}
+
+/// Like [`export_first`], with the number of placeholders drawn instead of
+/// missing or unreadable pictures. Count on the worker that draws the pages.
+pub fn export_with_picture_count(
+    presentation: &Presentation,
+    most: usize,
+) -> Result<(Exported, u64)> {
+    Queue::run(|queue| {
+        let (result, count) =
+            deckcraft_render::count_missing_pictures(|| write(presentation, queue, most));
+        result.map(|exported| (exported, count))
+    })
 }
 
 fn write(presentation: &Presentation, queue: Queue, most: usize) -> Result<Exported> {

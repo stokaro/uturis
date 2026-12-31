@@ -64,11 +64,17 @@ pub fn draw(file: crate::Drawing<'_>, talk: Talk) -> Result<Converted> {
 }
 
 fn pdf(presentation: &Presentation, most: usize, missing: &mut Vec<Missing>) -> Result<Vec<u8>> {
-    let exported =
-        uturis_slide_pdf::export_first(presentation, most).map_err(|error| match error {
+    let (exported, count) = uturis_slide_pdf::export_with_picture_count(presentation, most)
+        .map_err(|error| match error {
             uturis_slide_pdf::Error::NoPages => Error::Unreadable(Damage::NoPages),
             error => unreadable(error),
         })?;
+    if count > 0 {
+        missing.push(Missing::Pictures(crate::Names {
+            count,
+            names: Vec::new(),
+        }));
+    }
     if exported.has_covered_parts && !missing.contains(&Missing::CoveredParts) {
         missing.push(Missing::CoveredParts);
     }

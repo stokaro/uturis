@@ -185,7 +185,7 @@ fn the_text_includes_the_rendered_list_number_once() {
 
 #[test]
 fn damaged_comparison_xml_keeps_the_pdf_but_a_password_or_limit_stops_it() {
-    struct Damaged<'a>(&'a Directory, fn() -> package::Failure);
+    struct Damaged<'a>(&'a Directory, fn() -> package::Failure, &'a str);
     impl package::Parts for Damaged<'_> {
         fn list(
             &self,
@@ -195,7 +195,7 @@ fn damaged_comparison_xml_keeps_the_pdf_but_a_password_or_limit_stops_it() {
             self.0.list(budget, stop)
         }
         fn read(&self, id: usize, most: u64, stop: &Stop) -> package::Result<Vec<u8>> {
-            if self.0.0[id].0 == "word/document.xml" {
+            if self.0.0[id].0 == self.2 {
                 return Err((self.1)());
             }
             self.0.read(id, most, stop)
@@ -204,14 +204,20 @@ fn damaged_comparison_xml_keeps_the_pdf_but_a_password_or_limit_stops_it() {
     let directory = Directory(office::docx().parts);
     let bytes = office::pack(&directory.0);
     let stop = Stop::new();
-    let run = |fail| {
-        let adapter = Damaged(&directory, fail);
+    let check = |name, fail| {
+        let adapter = Damaged(&directory, fail, name);
         let parts = package::Package::open(&adapter, package::Budget::default(), &stop).unwrap();
         let input = Input::new(&bytes, &Limits::default(), &stop)
             .unwrap()
             .with_parts(&parts);
         convert(input, Kind::Docx)
     };
+    let header = check("word/header1.xml", || package::Failure::damaged("part")).unwrap();
+    assert!(header.pdfs[0].starts_with(b"%PDF-"));
+    assert!(header.text.contains("Headingword"));
+    assert!(header.missing.contains(&Missing::DamagedParts { count: 1 }));
+    assert!(header.missing.contains(&Missing::NotCompared));
+    let run = |fail| check("word/document.xml", fail);
     let result = run(|| package::Failure::damaged("part")).unwrap();
     assert!(result.pdfs[0].starts_with(b"%PDF-"));
     assert!(result.missing.contains(&Missing::NotCompared));
@@ -347,6 +353,149 @@ fn change_part(files: &mut Parts, name: &str, from: &str, to: &str) {
     let xml = std::str::from_utf8(bytes).unwrap();
     assert!(xml.contains(from), "{name}: {from}");
     *bytes = xml.replacen(from, to, 1).into_bytes();
+}
+
+fn check_picture_loss(kind: Kind, parts: Parts, count: u64) {
+    let output = with_parts(kind, parts);
+    let reports = output.missing.iter().filter_map(|line| match line {
+        Missing::Pictures(names) => Some(names.count),
+        _ => None,
+    });
+    assert_eq!(reports.sum::<u64>(), count, "{:?}", output.missing);
+    assert!(!format!("{:?}", output.missing).contains("images.invalid"));
+}
+
+fn image_reference(parts: &mut Parts, from: &str, to: &str) {
+    change_part(parts, "ppt/slides/slide1.xml", from, to);
+}
+
+#[test]
+fn report_linked_pictures_in_slides() {
+    let mut parts = office::pptx().parts;
+    check_picture_loss(Kind::Pptx, parts.clone(), 0);
+    image_reference(&mut parts, r#"r:embed="rId3""#, r#"r:link="rId3""#);
+    change_part(
+        &mut parts,
+        "ppt/slides/_rels/slide1.xml.rels",
+        r#"Target="../media/image1.png""#,
+        r#"Target="https://images.invalid/photo.png" TargetMode="External""#,
+    );
+    check_picture_loss(Kind::Pptx, parts, 1);
+}
+
+#[test]
+fn report_damaged_pictures_in_slides() {
+    let mut parts = office::pptx().parts;
+    let (_, bytes) = parts
+        .iter_mut()
+        .find(|(path, _)| path == "ppt/media/image1.png")
+        .unwrap();
+    bytes.truncate(bytes.len() / 2);
+    check_picture_loss(Kind::Pptx, parts.clone(), 1);
+    image_reference(
+        &mut parts,
+        "</p:spPr></p:pic>",
+        r#"<a:effectLst><a:outerShdw blurRad="12700" dist="25400" dir="2700000"><a:srgbClr val="000000"/></a:outerShdw></a:effectLst></p:spPr></p:pic>"#,
+    );
+    check_picture_loss(Kind::Pptx, parts, 1);
+}
+
+fn illustrated_letter(image: &str) -> Parts {
+    let xml = format!(
+        r#"<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+      xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+      xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"
+      xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0"
+      xmlns:xlink="http://www.w3.org/1999/xlink" office:version="1.3">
+      <office:body><office:text><text:p>Headingword</text:p>
+      <text:p><draw:frame draw:name="Postcard" text:anchor-type="as-char" svg:width="3cm" svg:height="2cm">
+      {image}</draw:frame></text:p></office:text></office:body></office:document-content>"#
+    );
+    vec![
+        (
+            "mimetype".into(),
+            b"application/vnd.oasis.opendocument.text".to_vec(),
+        ),
+        ("content.xml".into(), xml.into_bytes()),
+        ("Pictures/photo.png".into(), office::picture()),
+    ]
+}
+
+#[test]
+fn report_linked_pictures_outside_the_letter_package() {
+    for link in ["../photo.png", "./../photo.png", "Pictures/../../photo.png"] {
+        let outside = illustrated_letter(&format!(r#"<draw:image xlink:href="{link}"/>"#));
+        check_picture_loss(Kind::Odt, outside, 1);
+    }
+}
+
+#[test]
+fn report_linked_pictures_skips_unused_letter_styles() {
+    let mut files = illustrated_letter(r#"<draw:image xlink:href="Pictures/photo.png"/>"#);
+    files.push((
+        "styles.xml".into(),
+        br#"<office:document-styles xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+           xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0"
+           xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"
+           xmlns:xlink="http://www.w3.org/1999/xlink">
+           <office:master-styles><style:master-page style:name="Unused">
+           <style:header><draw:frame><draw:image xlink:href="https://images.invalid/photo.png"/>
+           </draw:frame></style:header></style:master-page></office:master-styles>
+           </office:document-styles>"#
+            .to_vec(),
+    ));
+    check_picture_loss(Kind::Odt, files, 0);
+}
+
+#[test]
+fn report_linked_pictures_in_letters() {
+    let local =
+        illustrated_letter(r#"<draw:image xlink:href="Pictures/photo.png" xlink:type="simple"/>"#);
+    check_picture_loss(Kind::Odt, local, 0);
+    let linked = illustrated_letter(
+        r#"<draw:image xlink:href="https://images.invalid/photo.png" xlink:type="simple"/>"#,
+    );
+    check_picture_loss(Kind::Odt, linked, 1);
+}
+
+#[test]
+fn report_linked_pictures_only_in_active_letter_frames() {
+    let both = illustrated_letter(
+        r#"<draw:image xlink:href="Pictures/photo.png"/><draw:image xlink:href="https://images.invalid/fallback.png"/>"#,
+    );
+    check_picture_loss(Kind::Odt, both, 0);
+    let unused = illustrated_letter(
+        r#"<unused:image xmlns:unused="urn:other" xlink:href="https://images.invalid/other"/><draw:image xmlns:unused="urn:other" unused:href="https://images.invalid/other"/>"#,
+    );
+    check_picture_loss(Kind::Odt, unused, 0);
+    let alias = illustrated_letter(
+        r#"<d:image xmlns:d="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:l="http://www.w3.org/1999/xlink" l:href="file:///absent.png" l:type="simple"/>"#,
+    );
+    check_picture_loss(Kind::Odt, alias, 1);
+}
+
+#[test]
+fn report_damaged_pictures_only_on_visible_slides() {
+    let mut parts = office::pptx().parts;
+    image_reference(
+        &mut parts,
+        r#"r:embed="rId3""#,
+        r#"r:embed="rId3" r:link="outside""#,
+    );
+    change_part(
+        &mut parts,
+        "ppt/slides/_rels/slide1.xml.rels",
+        "</Relationships>",
+        r#"<Relationship Id="outside" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="https://images.invalid/original" TargetMode="External"/></Relationships>"#,
+    );
+    check_picture_loss(Kind::Pptx, parts.clone(), 0);
+    let (_, bytes) = parts
+        .iter_mut()
+        .find(|(path, _)| path == "ppt/media/image1.png")
+        .unwrap();
+    bytes.truncate(bytes.len() / 2);
+    image_reference(&mut parts, "<p:sld ", r#"<p:sld show="0" "#);
+    check_picture_loss(Kind::Pptx, parts, 0);
 }
 
 #[test]

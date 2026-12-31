@@ -347,7 +347,27 @@ fn draw_image(ctx: &mut RenderContext, image: &vello_cpu::Image, iw: f64, ih: f6
     }
 }
 
+thread_local! {
+    static MISSING_PICTURES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+// A shadow mask or reflection redraws the picture. Only the face counts.
+pub(crate) fn draw_effect(draw: impl FnOnce()) {
+    let before = MISSING_PICTURES.get();
+    draw();
+    MISSING_PICTURES.set(before);
+}
+
+/// Count the picture placeholders painted by this drawing on its own thread.
+/// A thumbnail drawn before it or another export in parallel must not count.
+pub fn count_missing_pictures<T>(draw: impl FnOnce() -> T) -> (T, u64) {
+    let before = MISSING_PICTURES.get();
+    let result = draw();
+    (result, MISSING_PICTURES.get().wrapping_sub(before))
+}
+
 fn missing(ctx: &mut RenderContext, b: Rect) {
+    MISSING_PICTURES.set(MISSING_PICTURES.get().wrapping_add(1));
     ctx.set_paint(peniko::Color::from_rgba8(230, 230, 230, 255));
     ctx.fill_rect(&b);
     ctx.set_paint(peniko::Color::from_rgba8(160, 160, 160, 255));
